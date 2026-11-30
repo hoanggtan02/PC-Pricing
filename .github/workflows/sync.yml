@@ -61,7 +61,9 @@ jobs:
           - { id: tnc,         competitor: "Thành Nhân" }
           - { id: cellphones,  competitor: "CellphoneS" }
           - { id: anphat,      competitor: "An Phát PC" }
-          - { id: hacom,       competitor: "Hà Nội Computer" }
+          # HACOM tạm bỏ (30/11/2026): hacom.vn bật Cloudflare challenge ("Just a moment…", HTTP 403
+          # kể cả từ IP VN), lượt 30/11 cả 1.420 link đều không có giá. Thêm lại khi họ bỏ chặn.
+          # - { id: hacom,       competitor: "Hà Nội Computer" }
           - { id: gearvn,      competitor: "GearVN" }
           - { id: memoryzone,  competitor: "Memoryzone" }
           - { id: phongvu,     competitor: "Phong Vũ" }
@@ -71,6 +73,8 @@ jobs:
           - { id: phucanh,     competitor: "Phúc Anh" }
           - { id: ankhang,     competitor: "An Khang" }
           - { id: laptopworld, competitor: "Laptop World" }
+          # Có 45 link active nhưng trước 30/11/2026 chưa có job nào cào.
+          - { id: vuhoang,     competitor: "Vũ Hoàng Telecom" }
     defaults:
       run:
         working-directory: scraper
@@ -113,7 +117,12 @@ jobs:
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
 
+      # Trần thời gian cho cả bước cào (An Phát dài nhất ~2h40). Trước đây không có, job treo thì
+      # đứng tới giới hạn cứng 6 giờ và chặn luôn các lượt chạy sau (cùng concurrency group).
+      # Exit code khác 0 khi cửa hàng ghi được dưới SYNC_MIN_SUCCESS_RATE giá (xem sync_prices.py),
+      # nên job đỏ thay vì "success" giả; summary/refresh vẫn chạy nhờ if: always().
       - name: Sync prices - ${{ matrix.competitor }}
+        timeout-minutes: 240
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

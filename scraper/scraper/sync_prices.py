@@ -99,12 +99,13 @@ _env_proxy_all = os.getenv("PROXY_ALL", "").strip().lower() in ("1", "true", "ye
 _env_proxy_comps = os.getenv("PROXY_COMPETITORS", "").strip()
 
 if _env_proxy_all:
-    PROXY_COMPETITORS = set(SELECTORS.keys())
+    PROXY_COMPETITORS = {"*"}  # mọi cửa hàng; được thay bằng tên thật sau khi SELECTORS khai báo
 elif _env_proxy_comps:
     PROXY_COMPETITORS = {c.strip() for c in _env_proxy_comps.split(",") if c.strip()}
 else:
-    # Chỉ bao gồm đúng 4 shop chặn IP ngoại nghiêm ngặt nhất
-    PROXY_COMPETITORS = {"Phúc Anh", "FPT Shop", "Phong Vũ", "Thế Giới Di Động"}
+    # Các shop chặn IP nước ngoài. An Khang thêm 30/11/2026: từ runner GitHub (Mỹ) chỉ nhận trang
+    # ~45KB không có giá, từ IP VN thì trang đầy đủ — 0 giá từ 15/10 tới 30/11/2026.
+    PROXY_COMPETITORS = {"Phúc Anh", "FPT Shop", "Phong Vũ", "Thế Giới Di Động", "An Khang"}
 
 GOTO_TIMEOUT_MS = {
     "default": 30000,
@@ -128,6 +129,10 @@ SELECTORS = {
     "Wifi.com.vn": [".pd-deal-price", ".pd-price", ".p-price", ".price-detail", ".detail-price", ".price"],
     "Laptop World": [".js-this-product"],
 }
+
+# PROXY_ALL=1: trước đây dùng SELECTORS trước khi khai báo -> NameError lúc import.
+if PROXY_COMPETITORS == {"*"}:
+    PROXY_COMPETITORS = set(SELECTORS.keys())
 
 _AVAILABILITY_OUT = {"outofstock", "soldout", "discontinued", "preorder", "presale"}
 _AVAILABILITY_IN = {
@@ -1101,58 +1106,94 @@ async def worker(queue, browser, contexts: dict, dry_run, client, results):
         if source is None:
             queue.task_done()
             break
-
-        competitor = source["competitor"]
-        needs_proxy = competitor in PROXY_COMPETITORS
-
-        if needs_proxy:
-            pool = get_pool()
-            live_proxy = pool.current()
-            # Mọi proxy đang "nghỉ" sau lỗi liên tiếp: chờ proxy sớm nhất được thử lại thay vì bỏ
-            # qua link ngay (trước đây cả hàng đợi còn lại bị "Hết proxy sống" chỉ trong vài phút).
-            while live_proxy is None:
-                wait_s = pool.seconds_until_revive()
-                if wait_s is None:
-                    break  # không còn proxy nào chờ hồi sinh -> chết hẳn
-                await asyncio.sleep(wait_s + 1)
-                live_proxy = pool.current()
-            if live_proxy is None:
-                print(f"  ⚠️  Skip {competitor} - {source['product_sku']}: hết proxy sống trong "
-                      f"pool ({pool.status()}).")
-                results["failed"] += 1
-                results["by_competitor"][competitor]["failed"] += 1
-                _record_failure(
-                    results["failures"], competitor, source["product_sku"], source.get("url"),
-                    "Hết proxy sống trong pool",
-                )
-                queue.task_done()
-                continue
-            # Proxy hiện tại của contexts đã đổi khác proxy sống mới nhất -> rebuild context.
-            if contexts.get("proxy_obj") != live_proxy:
-                old_ctx = contexts.get("proxy")
-                async with contexts["lock"]:
-                    # double-check trong lock: có thể worker khác đã rebuild rồi.
-                    if contexts.get("proxy_obj") != live_proxy:
-                        contexts["proxy"] = await _build_proxy_context(browser, live_proxy)
-                        contexts["proxy_obj"] = live_proxy
-                        print(f"  🔄 Đổi sang proxy: {live_proxy['server']} ({pool.status()})")
-                        if old_ctx is not None:
-                            try:
-                                await old_ctx.close()
-                            except Exception:
-                                pass
-            context = contexts["proxy"]
-            proxy_for_mark = contexts["proxy_obj"]
-        else:
-            context = contexts["direct"]
-            proxy_for_mark = None
-
-        success = await scrape_source(
-            context, source, dry_run, client, proxy=proxy_for_mark, failures=results["failures"], results=results
-        )
+        # task_done() LUÔN được gọi (finally), kể cả khi một source ném lỗi bất ngờ hoặc quá giờ.
+        # Trước đây một lỗi văng ra ngoài try của scrape_source (vd context.new_page() trên context
+        # proxy vừa bị worker khác đóng) làm worker chết mà không task_done(), queue.join() chờ mãi
+        # và job đứng tới giới hạn 6 giờ của GitHub (FPT Shop 15/11, 22/11, 24/11).
+        try:
+            if source["competitor"] in PROXY_COMPETITORS:
+                await _wait_for_usable_proxy()  # chờ ngoài giới hạn giờ của từng link
+            success = await asyncio.wait_for(
+                _process_source(source, browser, contexts, dry_run, client, results),
+                timeout=SOURCE_TIMEOUT_S,
+            )
+            if success is None:
+                continue  # đã tự ghi nhận (bỏ qua vì hết proxy)
+        except asyncio.TimeoutError:
+            success = False
+            _record_failure(results["failures"], source["competitor"], source["product_sku"],
+                            source.get("url"), f"[QUÁ GIỜ] quá {SOURCE_TIMEOUT_S}s cho một link")
+            print(f"  ⏱️  {source['competitor']} - {source['product_sku']}: quá {SOURCE_TIMEOUT_S}s, bỏ qua")
+        except Exception as e:
+            success = False
+            msg = str(e).splitlines()[0][:80] if str(e) else type(e).__name__
+            _record_failure(results["failures"], source["competitor"], source["product_sku"],
+                            source.get("url"), f"[LỖI NỘI BỘ] {msg}")
+            print(f"  ❌ {source['competitor']} - {source['product_sku']}: lỗi nội bộ ({msg})")
+        finally:
+            queue.task_done()
         results["success" if success else "failed"] += 1
         results["by_competitor"][source["competitor"]]["success" if success else "failed"] += 1
-        queue.task_done()
+
+
+# Trần thời gian cho MỘT link (gồm chờ render, đọc lại, thử lại qua proxy khác). Đường dài nhất
+# bình thường ~100s (site chậm + retry proxy); quá mức này gần như chắc chắn là treo.
+SOURCE_TIMEOUT_S = int(os.getenv("SYNC_SOURCE_TIMEOUT_S", "180"))
+
+
+async def _wait_for_usable_proxy() -> None:
+    """Mọi proxy đang "nghỉ" sau lỗi liên tiếp: chờ tới khi proxy sớm nhất được thử lại, thay vì
+    bỏ qua link ngay (trước đây cả hàng đợi còn lại bị "Hết proxy sống" chỉ trong vài phút).
+    Trả về ngay nếu đã có proxy dùng được, hoặc không còn proxy nào chờ hồi sinh."""
+    pool = get_pool()
+    while pool.current() is None:
+        wait_s = pool.seconds_until_revive()
+        if wait_s is None:
+            return
+        await asyncio.sleep(wait_s + 1)
+
+
+async def _process_source(source, browser, contexts: dict, dry_run, client, results) -> bool | None:
+    """Chọn context (trực tiếp/proxy) rồi cào một source. Trả None nếu source bị bỏ qua và đã
+    được ghi nhận lỗi tại chỗ (hết proxy)."""
+    competitor = source["competitor"]
+
+    if competitor in PROXY_COMPETITORS:
+        pool = get_pool()
+        live_proxy = pool.current()
+        if live_proxy is None:
+            print(f"  ⚠️  Skip {competitor} - {source['product_sku']}: hết proxy sống trong "
+                  f"pool ({pool.status()}).")
+            results["failed"] += 1
+            results["by_competitor"][competitor]["failed"] += 1
+            _record_failure(
+                results["failures"], competitor, source["product_sku"], source.get("url"),
+                "Hết proxy sống trong pool",
+            )
+            return None
+        # Proxy hiện tại của contexts đã đổi khác proxy sống mới nhất -> rebuild context.
+        if contexts.get("proxy_obj") != live_proxy:
+            old_ctx = contexts.get("proxy")
+            async with contexts["lock"]:
+                # double-check trong lock: có thể worker khác đã rebuild rồi.
+                if contexts.get("proxy_obj") != live_proxy:
+                    contexts["proxy"] = await _build_proxy_context(browser, live_proxy)
+                    contexts["proxy_obj"] = live_proxy
+                    print(f"  🔄 Đổi sang proxy: {live_proxy['server']} ({pool.status()})")
+                    if old_ctx is not None:
+                        try:
+                            await old_ctx.close()
+                        except Exception:
+                            pass
+        context = contexts["proxy"]
+        proxy_for_mark = contexts["proxy_obj"]
+    else:
+        context = contexts["direct"]
+        proxy_for_mark = None
+
+    return await scrape_source(
+        context, source, dry_run, client, proxy=proxy_for_mark, failures=results["failures"], results=results
+    )
 
 
 def _interleave_by_competitor(sources: list[dict]) -> list[dict]:
@@ -1185,6 +1226,38 @@ def _interleave_by_competitor(sources: list[dict]) -> list[dict]:
             if not buckets[c]:
                 order.remove(c)
     return out
+
+
+# Mẫu "Liên hệ" (giá 0) của CHÍNH MÌNH (competitors.is_self) chỉ cào lại sau chừng này giờ.
+# ~59% link TNC luôn ra giá 0; cào mỗi lượt chỉ ghi lại hàng nghìn dòng 0 giống hệt, chiếm gần nửa
+# dung lượng price_history. refresh_latest_prices() giữ dòng 0 của is_self tới 30 giờ nên mẫu bị bỏ
+# qua không rơi khỏi dashboard (migration 20261130_tnc_zero_price_daily.sql). Đặt 0 để tắt.
+ZERO_RECHECK_HOURS = int(os.getenv("SYNC_ZERO_RECHECK_HOURS", "20"))
+
+
+def _skip_recent_zero_self(client, sources: list[dict]) -> list[dict]:
+    """Bỏ các source của cửa hàng mình mà lần cào gần nhất (trong ZERO_RECHECK_HOURS giờ) ra giá 0.
+    Lỗi gì (chưa chạy migration, mạng…) thì giữ nguyên danh sách — thà cào thừa còn hơn bỏ sót."""
+    if ZERO_RECHECK_HOURS <= 0 or not sources:
+        return sources
+    try:
+        selves = {r["name"] for r in (client.table("competitors").select("name").eq("is_self", True)
+                                      .execute().data or [])}
+        present = selves & {s["competitor"] for s in sources}
+        skip: set[tuple[str, str]] = set()
+        for name in present:
+            skus = client.rpc("recent_zero_price_skus",
+                              {"p_competitor": name, "p_hours": ZERO_RECHECK_HOURS}).execute().data or []
+            skip.update((name, sku) for sku in skus)
+    except Exception as e:
+        print(f"  ⚠️  Không lấy được danh sách mẫu giá 0 gần đây ({str(e)[:80]}) — cào đủ.")
+        return sources
+    if not skip:
+        return sources
+    kept = [s for s in sources if (s["competitor"], s["product_sku"]) not in skip]
+    print(f"Bỏ qua {len(sources) - len(kept)} mẫu 'Liên hệ' (giá 0) đã cào trong "
+          f"{ZERO_RECHECK_HOURS} giờ qua — sẽ cào lại sau.")
+    return kept
 
 
 def _write_failures_file(path: str, failures: list[dict]) -> None:
@@ -1239,6 +1312,8 @@ async def run_sync(
             if json_output:
                 print("\nJSON_RESULT:" + json.dumps({"success": False, "error": f"Không tìm thấy source active nào{who}"}))
             return
+
+        sources = _skip_recent_zero_self(client, sources)
 
         # Xen kẽ theo competitor TRƯỚC khi cắt --limit, để cả khi limit nhỏ vẫn thấy nhiều shop
         # (hữu ích lúc test), và để CONCURRENCY_LIMIT worker không dồn hết vào một competitor.
@@ -1322,6 +1397,11 @@ async def run_sync(
         except Exception as e:
             print(f"Lỗi làm mới cache: {e}")
 
+    low = [] if single_url else _low_success_competitors(results["by_competitor"])
+    for name, ok_n, total_n in low:
+        print(f"::error::{name}: chỉ {ok_n}/{total_n} link có giá "
+              f"(dưới {int(MIN_SUCCESS_RATE * 100)}%) — xem danh sách link lỗi")
+
     if json_output:
         succ = results["success"] > 0
         err_msg = results["failures"][0]["reason"] if results["failures"] else "Không lấy được giá"
@@ -1331,6 +1411,25 @@ async def run_sync(
             "error": None if succ else err_msg
         }
         print("\nJSON_RESULT:" + json.dumps(output_obj))
+
+    return not low
+
+
+# Cửa hàng ghi được giá cho dưới tỷ lệ này thì lượt chạy coi là hỏng (exit 1, job GitHub đỏ).
+# Trước đây script luôn exit 0: An Khang ra 0 giá từ 15/10 tới 30/11/2026 mà job vẫn "success".
+MIN_SUCCESS_RATE = float(os.getenv("SYNC_MIN_SUCCESS_RATE", "0.5"))
+MIN_SOURCES_TO_JUDGE = 5  # quá ít link thì không đủ để kết luận
+
+
+def _low_success_competitors(by_competitor: dict) -> list[tuple[str, int, int]]:
+    """[(cửa hàng, số thành công, tổng)] của các cửa hàng có tỷ lệ thành công dưới MIN_SUCCESS_RATE."""
+    low = []
+    for name, c in sorted(by_competitor.items()):
+        total = c["success"] + c["failed"]
+        if total >= MIN_SOURCES_TO_JUDGE and c["success"] < MIN_SUCCESS_RATE * total:
+            low.append((name, c["success"], total))
+    return low
+
 
 def main():
     parser = argparse.ArgumentParser(description="Sync prices directly from database source URLs.")
@@ -1358,7 +1457,7 @@ def main():
     parser.add_argument("--json-output", action="store_true", help="In kết quả dạng JSON ở stdout")
     args = parser.parse_args()
 
-    asyncio.run(
+    ok = asyncio.run(
         run_sync(
             dry_run=args.dry,
             limit=args.limit,
@@ -1372,6 +1471,8 @@ def main():
             json_output=args.json_output,
         )
     )
+    if ok is False:  # None = không có source nào để cào, không tính là lỗi
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
