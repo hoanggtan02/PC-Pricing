@@ -1,4 +1,4 @@
-httpx>=0.27
+httpx[socks]>=0.27   # [socks]: health check proxy SOCKS5 (thiếu thì mọi proxy socks5 bị loại)
 requests>=2.31.0
 beautifulsoup4>=4.12
 supabase>=2.4

@@ -906,6 +906,8 @@ async def scrape_source(
                 )
                 price = 0
                 availability_stock = False
+            if proxy is not None:
+                get_pool().mark_ok(proxy)  # xoá bộ đếm lỗi liên tiếp của proxy này
             in_stock = False if (price is None or price <= 0) else (availability_stock if availability_stock is not None else True)
             flag = "" if in_stock else "  [Liên hệ/hết hàng — không ghi nhầm giá SP khác]"
             print(f"  ✅ {competitor} - {sku}: {price:,} VND{flag}")
@@ -1018,6 +1020,7 @@ async def scrape_source(
                     await retry_pg.close()
                     await retry_page.close()
                     if retry_price is not None:
+                        get_pool().mark_ok(next_proxy)
                         in_stock_retry = False if (retry_price is None or retry_price <= 0) else (retry_stock if retry_stock is not None else True)
                         is_used_retry = is_old_listing_name(retry_title) or is_old_listing_name(retry_h1)
                         if is_used_retry:
@@ -1105,6 +1108,14 @@ async def worker(queue, browser, contexts: dict, dry_run, client, results):
         if needs_proxy:
             pool = get_pool()
             live_proxy = pool.current()
+            # Mọi proxy đang "nghỉ" sau lỗi liên tiếp: chờ proxy sớm nhất được thử lại thay vì bỏ
+            # qua link ngay (trước đây cả hàng đợi còn lại bị "Hết proxy sống" chỉ trong vài phút).
+            while live_proxy is None:
+                wait_s = pool.seconds_until_revive()
+                if wait_s is None:
+                    break  # không còn proxy nào chờ hồi sinh -> chết hẳn
+                await asyncio.sleep(wait_s + 1)
+                live_proxy = pool.current()
             if live_proxy is None:
                 print(f"  ⚠️  Skip {competitor} - {source['product_sku']}: hết proxy sống trong "
                       f"pool ({pool.status()}).")

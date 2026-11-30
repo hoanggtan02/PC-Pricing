@@ -93,31 +93,69 @@ def is_proxy_error(exc_msg: str) -> bool:
     return any(marker.upper() in msg_upper for marker in PROXY_ERROR_MARKERS)
 
 
-class ProxyPool:
-    """Danh sách proxy với con trỏ "proxy hiện tại" và khả năng loại proxy chết khỏi vòng quay.
+# Proxy miễn phí chập chờn: một lần timeout chưa chắc là chết. Trước đây mark_dead() loại proxy
+# VĨNH VIỄN ngay lần lỗi đầu tiên, nên với 5 worker dùng chung một proxy, cả pool 17–18 proxy cạn
+# trong vài phút (log FPT Shop 24/11: 17/17 chết trong 8 phút) và mọi link còn lại bị "Hết proxy
+# sống". Giờ:
+#   - proxy chỉ bị tạm loại sau FAIL_THRESHOLD lần lỗi LIÊN TIẾP (một lần thành công reset bộ đếm);
+#   - bị loại thì "nghỉ" REVIVE_AFTER_S giây rồi được thử lại, tối đa MAX_REVIVES lần mỗi lượt chạy;
+#   - hết lượt hồi sinh mới tính là chết hẳn.
+FAIL_THRESHOLD = int(os.environ.get("PROXY_FAIL_THRESHOLD", "3"))
+REVIVE_AFTER_S = float(os.environ.get("PROXY_REVIVE_AFTER_S", "300"))
+MAX_REVIVES = int(os.environ.get("PROXY_MAX_REVIVES", "2"))
 
-    Thread-safe ở mức tối thiểu (Lock) vì sync_prices.py chạy nhiều worker asyncio có thể cùng
-    gọi mark_dead() gần như đồng thời khi proxy vừa hết hạn giữa lượt chạy.
+
+class ProxyPool:
+    """Danh sách proxy với con trỏ "proxy hiện tại", đếm lỗi liên tiếp và cho proxy bị tạm loại
+    được thử lại sau một lúc (xem FAIL_THRESHOLD / REVIVE_AFTER_S / MAX_REVIVES).
+
+    Thread-safe ở mức tối thiểu (Lock) vì nhiều worker asyncio / thread có thể cùng báo lỗi.
+    `clock` chỉ để test truyền đồng hồ giả.
     """
 
-    def __init__(self, proxies: list[dict]):
+    def __init__(self, proxies: list[dict], clock=time.monotonic):
         self._all = proxies
-        self._dead: set[int] = set()  # index trong self._all đã bị đánh dấu chết
+        self._fails: dict[int, int] = {}       # lỗi liên tiếp của từng proxy
+        self._benched: dict[int, float] = {}   # proxy đang nghỉ -> thời điểm được thử lại
+        self._revives: dict[int, int] = {}     # số lần đã hồi sinh
+        self._dead: set[int] = set()           # chết hẳn (hết lượt hồi sinh)
         self._idx = 0
         self._lock = threading.Lock()
+        self._clock = clock
+
+    def _index_of(self, proxy: dict) -> int | None:
+        for i, p in enumerate(self._all):
+            if p == proxy:
+                return i
+        return None
+
+    def _revive_due(self) -> None:
+        """Đưa proxy đã nghỉ đủ lâu trở lại vòng quay. Gọi khi đang giữ lock."""
+        now = self._clock()
+        for i, until in list(self._benched.items()):
+            if now >= until:
+                del self._benched[i]
+                self._fails[i] = 0
+                self._revives[i] = self._revives.get(i, 0) + 1
+                print(f"  ♻️  Thử lại proxy {self._all[i]['server']} sau khi nghỉ "
+                      f"(lần {self._revives[i]}/{MAX_REVIVES})")
+
+    def _usable(self, i: int) -> bool:
+        return i not in self._dead and i not in self._benched
 
     def current(self) -> dict | None:
-        """Proxy đang dùng, hoặc None nếu không còn proxy nào sống (hoặc danh sách rỗng)."""
+        """Proxy đang dùng, hoặc None nếu lúc này không có proxy nào dùng được."""
         with self._lock:
             if not self._all:
                 return None
+            self._revive_due()
             n = len(self._all)
             for step in range(n):
                 i = (self._idx + step) % n
-                if i not in self._dead:
+                if self._usable(i):
                     self._idx = i
                     return self._all[i]
-            return None  # mọi proxy đều đã chết
+            return None
 
     def next_proxy(self) -> dict | None:
         """Lấy proxy theo vòng tròn (Round-Robin) và nhảy con trỏ sang proxy kế tiếp.
@@ -127,35 +165,65 @@ class ProxyPool:
         with self._lock:
             if not self._all:
                 return None
+            self._revive_due()
             n = len(self._all)
             for step in range(n):
                 i = (self._idx + step) % n
-                if i not in self._dead:
-                    self._idx = (i + 1) % n  # Tịnh tiến tới vị trí tiếp theo
+                if self._usable(i):
+                    self._idx = (i + 1) % n
                     return self._all[i]
             return None
 
-    def mark_dead(self, proxy: dict | None) -> None:
-        """Đánh dấu một proxy là chết (hết hạn/lỗi kết nối) — vòng quay sẽ bỏ qua nó."""
+    def mark_ok(self, proxy: dict | None) -> None:
+        """Báo proxy vừa tải trang thành công — xoá bộ đếm lỗi liên tiếp."""
         if proxy is None:
             return
         with self._lock:
-            for i, p in enumerate(self._all):
-                if p == proxy:
-                    if i not in self._dead:
-                        self._dead.add(i)
-                        print(f"  ⚠️  PROXY hết hạn/lỗi, loại khỏi vòng quay: {p['server']} "
-                              f"({len(self._dead)}/{len(self._all)} proxy đã chết)")
-                    self._idx = (i + 1) % len(self._all)  # lần sau bắt đầu từ proxy kế tiếp
-                    break
+            i = self._index_of(proxy)
+            if i is not None:
+                self._fails[i] = 0
+
+    def mark_dead(self, proxy: dict | None) -> None:
+        """Báo một lần lỗi PROXY. Tên giữ nguyên để các scraper cũ không phải sửa, nhưng proxy chỉ
+        bị tạm loại sau FAIL_THRESHOLD lần lỗi liên tiếp, và chỉ chết hẳn khi đã hết lượt hồi sinh."""
+        if proxy is None:
+            return
+        with self._lock:
+            i = self._index_of(proxy)
+            if i is None or not self._usable(i):
+                return
+            self._fails[i] = self._fails.get(i, 0) + 1
+            if self._fails[i] < FAIL_THRESHOLD:
+                return
+            self._idx = (i + 1) % len(self._all)  # lần sau bắt đầu từ proxy kế tiếp
+            if self._revives.get(i, 0) >= MAX_REVIVES:
+                self._dead.add(i)
+                print(f"  ⚠️  PROXY chết hẳn sau {FAIL_THRESHOLD} lỗi liên tiếp: {proxy['server']} "
+                      f"({self._status_locked()})")
+            else:
+                self._benched[i] = self._clock() + REVIVE_AFTER_S
+                print(f"  ⏸️  PROXY lỗi {FAIL_THRESHOLD} lần liên tiếp, cho nghỉ {int(REVIVE_AFTER_S)}s: "
+                      f"{proxy['server']} ({self._status_locked()})")
+
+    def seconds_until_revive(self) -> float | None:
+        """Số giây tới khi có proxy nghỉ xong, hoặc None nếu không còn proxy nào chờ hồi sinh."""
+        with self._lock:
+            if not self._benched:
+                return None
+            return max(0.0, min(self._benched.values()) - self._clock())
 
     def has_live_proxy(self) -> bool:
         with self._lock:
             return len(self._dead) < len(self._all)
 
+    def _status_locked(self) -> str:
+        usable = len(self._all) - len(self._dead) - len(self._benched)
+        return (f"{usable}/{len(self._all)} proxy dùng được, {len(self._benched)} đang nghỉ, "
+                f"{len(self._dead)} chết hẳn")
+
     def status(self) -> str:
         with self._lock:
-            return f"{len(self._all) - len(self._dead)}/{len(self._all)} proxy còn sống"
+            return self._status_locked()
 
 
 _SPLIT_RE = re.compile(r"[;,\n\r]+")  # chấp nhận ";", ",", hoặc xuống dòng giữa các proxy
@@ -205,6 +273,10 @@ DEFAULT_PROXIFLY_URL = (
 DEFAULT_FINEPROXY_URL = "https://fineproxy.org/vi/wp-json/fineproxy/v1/free-proxies/vn"
 
 DEFAULT_DATABAY_URL = "https://databay.com/api/v1/proxy-list?country=VN"
+
+# monosans/proxy-list: ~2.000 proxy toàn cầu, cập nhật liên tục, có sẵn quốc gia. Thử 30/11/2026:
+# 98 proxy VN, 7–20 cái tải được trang FPT/TGDD/Phong Vũ/Phúc Anh thật — nhiều hơn các nguồn cũ.
+DEFAULT_MONOSANS_URL = "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies.json"
 
 
 def _fetch_remote_proxy_list(url: str, timeout: float = 10.0) -> str:
@@ -360,59 +432,103 @@ def _fetch_databay_proxies(url: str, timeout: float = 10.0) -> list[dict]:
     return _parse_databay_response(raw) if raw else []
 
 
+def _parse_monosans_response(raw: str, country: str = "VN") -> list[dict]:
+    """proxies.json của monosans: [{"protocol":"http|socks4|socks5","host","port",
+    "geolocation":{"country":{"iso_code":"VN"}}}, ...]. Chỉ giữ proxy của `country`, và chỉ
+    http/socks5 vì Playwright không hỗ trợ socks4."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    proxies = []
+    for r in data:
+        if not isinstance(r, dict):
+            continue
+        geo = (r.get("geolocation") or {}).get("country") or {}
+        if str(geo.get("iso_code") or "").upper() != country:
+            continue
+        scheme = str(r.get("protocol") or "").lower()
+        host, port = r.get("host"), r.get("port")
+        if scheme not in ("http", "socks5") or not host or not port:
+            continue
+        proxies.append({"server": f"{scheme}://{host}:{port}"})
+    return proxies
+
+
+def _fetch_monosans_proxies(url: str, timeout: float = 20.0) -> list[dict]:
+    raw = _fetch_remote_proxy_list(url, timeout=timeout)
+    return _parse_monosans_response(raw) if raw else []
+
+
 def _truthy_env(name: str, default: str = "1") -> bool:
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "no", "")
 
 
-def _health_check_proxies(proxies: list[dict], timeout: float = 4.0, max_workers: int = 20) -> list[dict]:
-    """Kiểm tra song song tốc độ phản hồi của danh sách proxy qua HTTP trong max 4s.
-    Dùng URL thật của site VN (fptshop) thay vì httpbin để lọc đúng proxy hoạt động với target."""
+HEALTH_TEST_URLS = (
+    "https://fptshop.com.vn/",
+    "https://www.thegioididong.com/",
+)
+HEALTH_MIN_BYTES = 30_000  # trang chủ thật nặng hàng trăm KB; trang chặn/lỗi chỉ vài KB
+
+
+def _proxy_client(p: dict, timeout: float) -> httpx.Client:
+    auth = (p["username"], p.get("password", "")) if p.get("username") else None
+    return httpx.Client(proxy=httpx.Proxy(p["server"], auth=auth), timeout=timeout, follow_redirects=True)
+
+
+def _fetches_real_page(p: dict, url: str, timeout: float) -> bool:
+    """True nếu tải được trang thật qua proxy: HTTP 200 và ít nhất HEALTH_MIN_BYTES byte.
+    Đọc dần rồi dừng khi đủ byte, không tải hết trang."""
+    try:
+        with _proxy_client(p, timeout) as client:
+            with client.stream("GET", url, headers={"User-Agent": _HEALTH_UA}) as resp:
+                if resp.status_code != 200:
+                    return False
+                got = 0
+                for chunk in resp.iter_bytes():
+                    got += len(chunk)
+                    if got >= HEALTH_MIN_BYTES:
+                        return True
+                return False
+    except Exception:
+        return False
+
+
+_HEALTH_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+
+def _health_check_proxies(proxies: list[dict], timeout: float = 8.0, max_workers: int = 60) -> list[dict]:
+    """Giữ lại proxy tải được TRANG THẬT của FPT Shop hoặc TGDĐ (HTTP 200, đủ dung lượng).
+
+    Trước đây chấp nhận mọi mã HTTP, kể cả 403/429: proxy bị site chặn vẫn được coi là "sống",
+    nên 18 proxy qua kiểm tra mà chỉ 3–4 cái tải được trang thật (thử 30/11/2026). Không còn
+    proxy nào đạt thì trả [] (trước đây trả lại cả danh sách gốc, nghĩa là đổ hàng trăm proxy
+    chết vào pool)."""
     if not proxies:
         return []
 
     import concurrent.futures
 
-    # Test URL thật sát với site cần proxy nhất — nếu proxy trả về response HTTP bất kỳ là OK
-    TEST_URLS = [
-        "https://fptshop.com.vn/",
-        "https://www.thegioididong.com/",
-    ]
-
     def check_one(p: dict) -> dict | None:
-        for test_url in TEST_URLS:
-            try:
-                with httpx.Client(
-                    proxy=p["server"] if "username" not in p else None,
-                    mounts={"https://": httpx.HTTPTransport(proxy=httpx.Proxy(
-                        url=p["server"],
-                        auth=(p.get("username"), p.get("password")) if p.get("username") else None
-                    ))} if p.get("username") else None,
-                    timeout=timeout,
-                    follow_redirects=True,
-                ) as client:
-                    resp = client.get(test_url, headers={"User-Agent": "Mozilla/5.0"})
-                    # Chấp nhận bất kỳ response HTTP có status code — kể cả 403/429
-                    # (403 từ Cloudflare vẫn nghĩa là proxy HOẠT ĐỘNG, chỉ site chặn bot)
-                    if resp.status_code > 0:
-                        return p
-            except Exception:
-                continue
+        for url in HEALTH_TEST_URLS:
+            if _fetches_real_page(p, url, timeout):
+                return p
         return None
 
     live = []
-    print(f"  🔍 Đang kiểm tra sức khỏe {len(proxies)} proxy (test thực tế FPT Shop / TGDĐ)...")
+    print(f"  🔍 Đang kiểm tra {len(proxies)} proxy bằng trang thật FPT Shop / TGDĐ...")
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [executor.submit(check_one, p) for p in proxies]
-        for f in concurrent.futures.as_completed(futures):
-            res = f.result()
+        for res in executor.map(check_one, proxies):
             if res:
                 live.append(res)
 
-    if live:
-        print(f"  ⚡ Đã lọc {len(live)}/{len(proxies)} proxy phản hồi tốt (<{timeout}s).")
-        return live
-    print(f"  ⚠️ Tất cả proxy test đều không phản hồi <{timeout}s, sử dụng danh sách gốc dự phòng.")
-    return proxies
+    print(f"  ⚡ {len(live)}/{len(proxies)} proxy tải được trang thật (<{timeout:.0f}s).")
+    return live
 
 
 CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache"
@@ -517,13 +633,21 @@ def _load_proxies() -> list[dict]:
             n_db = _add_all(_fetch_databay_proxies(db_url))
             print(f"  ℹ️  Databay: {n_db} proxy VN mới.")
 
+        # Nguồn 6: monosans/proxy-list — JSON toàn cầu có quốc gia, lọc VN
+        if _truthy_env("PROXY_MONOSANS_FETCH"):
+            ms_url = os.environ.get("PROXY_MONOSANS_URL", "").strip() or DEFAULT_MONOSANS_URL
+            n_ms = _add_all(_fetch_monosans_proxies(ms_url))
+            print(f"  ℹ️  monosans VN: {n_ms} proxy VN mới.")
+
         if merged:
             print(f"  ℹ️  Đã tải tổng {len(merged)} proxy (miễn phí, tự động, gộp các nguồn).")
             live_proxies = _health_check_proxies(merged)
             if live_proxies:
                 _save_cached_proxies(live_proxies)
-            return live_proxies
-        print("  ⚠️  Danh sách proxy tự động rỗng/lỗi (tất cả các nguồn) — thử PROXY_SERVER (nếu có cấu hình).")
+                return live_proxies
+            print("  ⚠️  Không proxy nào tải được trang thật — thử PROXY_SERVER (nếu có cấu hình).")
+        else:
+            print("  ⚠️  Danh sách proxy tự động rỗng/lỗi (tất cả các nguồn) — thử PROXY_SERVER (nếu có cấu hình).")
 
     # Tương thích ngược: PROXY_SERVER đơn lẻ -> danh sách 1 proxy.
     server = os.environ.get("PROXY_SERVER", "").strip()
