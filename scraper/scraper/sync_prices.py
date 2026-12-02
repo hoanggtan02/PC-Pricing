@@ -27,6 +27,7 @@ if hasattr(sys.stdout, "reconfigure"):
 from .config import is_old_listing_name
 from .db import deactivate_source, deactivate_all_sources, update_source_used, get_client, insert_price, fetch_active_sources
 from .proxy_pool import get_pool, is_proxy_error
+from . import vn_relay
 from .stock import is_out_of_stock
 
 CONCURRENCY_LIMIT = 5  
@@ -771,7 +772,7 @@ async def scrape_source(
 
     page = await context.new_page()
     # Chặn tài nguyên không cần thiết để tăng tốc
-    await page.route("**/*", lambda route: route.abort() if route.request.resource_type in {"image", "media", "font"} else route.continue_())
+    await page.route("**/*", lambda route: route.abort() if route.request.resource_type in {"image", "media", "font"} else route.fallback())
 
     try:
         if competitor == "Phúc Anh":
@@ -1111,7 +1112,7 @@ async def worker(queue, browser, contexts: dict, dry_run, client, results):
         # proxy vừa bị worker khác đóng) làm worker chết mà không task_done(), queue.join() chờ mãi
         # và job đứng tới giới hạn 6 giờ của GitHub (FPT Shop 15/11, 22/11, 24/11).
         try:
-            if source["competitor"] in PROXY_COMPETITORS:
+            if source["competitor"] in PROXY_COMPETITORS and contexts.get("relay") is None:
                 await _wait_for_usable_proxy()  # chờ ngoài giới hạn giờ của từng link
             success = await asyncio.wait_for(
                 _process_source(source, browser, contexts, dry_run, client, results),
@@ -1157,6 +1158,12 @@ async def _process_source(source, browser, contexts: dict, dry_run, client, resu
     """Chọn context (trực tiếp/proxy) rồi cào một source. Trả None nếu source bị bỏ qua và đã
     được ghi nhận lỗi tại chỗ (hết proxy)."""
     competitor = source["competitor"]
+
+    if competitor in PROXY_COMPETITORS and contexts.get("relay") is not None:
+        # Đi qua trạm chuyển tiếp trên server VN (vn_relay), không dùng pool proxy miễn phí.
+        return await scrape_source(
+            contexts["relay"], source, dry_run, client, proxy=None, failures=results["failures"], results=results
+        )
 
     if competitor in PROXY_COMPETITORS:
         pool = get_pool()
@@ -1335,16 +1342,28 @@ async def run_sync(
         f"{c}={n}" for c, n in sorted(totals.items())
     ))
     proxy_needed = sorted(c for c in totals if c in PROXY_COMPETITORS)
-    pool = get_pool() if proxy_needed else None
-    if proxy_needed:
+    use_relay = False
+    if proxy_needed and vn_relay.enabled():
+        relay_err = await vn_relay.ping()
+        if relay_err is None:
+            use_relay = True
+            print(f"Cửa hàng cần IP VN: {', '.join(proxy_needed)} — đi qua server VN (VN_RELAY_URL).")
+        else:
+            print(f"::warning::Server chuyển tiếp VN lỗi ({relay_err}) — quay về proxy miễn phí.")
+    pool = get_pool() if proxy_needed and not use_relay else None
+    if pool is not None:
         print(f"Cửa hàng cần proxy VN: {', '.join(proxy_needed)} — {pool.status()}")
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True, args=CHROMIUM_STEALTH_ARGS)
         context_direct = await _build_proxy_context(browser, None)
 
-        contexts = {"direct": context_direct, "proxy": None, "proxy_obj": None, "lock": asyncio.Lock()}
-        if proxy_needed:
+        contexts = {"direct": context_direct, "proxy": None, "proxy_obj": None, "lock": asyncio.Lock(),
+                    "relay": None}
+        if use_relay:
+            contexts["relay"] = await _build_proxy_context(browser, None)
+            await vn_relay.install(contexts["relay"])
+        elif proxy_needed:
             live_proxy = pool.current()
             if live_proxy:
                 contexts["proxy"] = await _build_proxy_context(browser, live_proxy)
@@ -1378,7 +1397,7 @@ async def run_sync(
         await asyncio.gather(*tasks)
         await browser.close()
 
-    if proxy_needed:
+    if pool is not None:
         print(f"Trạng thái proxy cuối lượt chạy: {pool.status()}")
     print(f"\nHoàn tất đồng bộ giá: Thành công {results['success']}, Thất bại {results['failed']}.")
 

@@ -130,6 +130,10 @@ jobs:
           PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
           PROXY_USERNAME: ${{ secrets.PROXY_USERNAME }}
           PROXY_PASSWORD: ${{ secrets.PROXY_PASSWORD }}
+          # Server công ty ở VN tải hộ trang các shop chặn IP nước ngoài (scraper/vn_relay.py,
+          # pricing/api/vn-relay.php). Thiếu 2 secret này hoặc server lỗi -> tự quay về proxy miễn phí.
+          VN_RELAY_URL: ${{ secrets.VN_RELAY_URL }}
+          VN_RELAY_KEY: ${{ secrets.VN_RELAY_KEY }}
         run: |
           echo "::group::Mode B - Sync prices (${{ matrix.competitor }})"
           python -m scraper.sync_prices \
