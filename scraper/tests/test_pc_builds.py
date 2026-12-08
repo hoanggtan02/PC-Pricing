@@ -87,5 +87,21 @@ class AnPhatListTest(unittest.TestCase):
         self.assertEqual(rows[1]["config"].key, "r5-7500f|16|512|rtx5060|dos")
 
 
+class HoangHaTest(unittest.TestCase):
+    def test_ssd_from_page_skips_menu(self):
+        from scraper.sync_pc_builds import hoangha_ssd_from_page
+        page = """<ul><li>Ổ Cứng SSD</li><li>SSD Samsung</li></ul>
+        <div>CPU : AMD RYZEN 7 7800X3D</div><div>RAM : DDR5 32GB</div>
+        <h3>Ổ SSD</h3><p>, HDD: SSD TeamGroup G50 512GB M.2 PCIe Gen4 x4</p>
+        <div>Đánh giá và bình luận</div><div>SSD Samsung 990 Pro 2TB</div>"""
+        self.assertEqual(hoangha_ssd_from_page(page), 512)
+
+    def test_names(self):
+        self.assertEqual(parse_config("HHPC CORE i5 12400F | 16G | NVIDIA RTX 3050 6G / SSD 512GB").key,
+                         "i5-12400f|16|512|rtx3050|dos")
+        self.assertEqual(parse_config("HH AI PC ULTRA 9 285K | 64GB DDR5 | NVIDIA RTX PRO 4000 BLACKWELL 24G / SSD 1TB").key,
+                         "u9-285k|64|1024|rtxpro4000|dos")
+
+
 if __name__ == "__main__":
     unittest.main()

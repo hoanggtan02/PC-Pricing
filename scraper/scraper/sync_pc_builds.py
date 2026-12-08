@@ -3,6 +3,8 @@
   * TNC: API getProduct.php (TNC_PRODUCT_API_KEY).
   * Phong Vũ: API danh sách của trang https://phongvu.vn/c/may-tinh-de-ban-phong-vu
     (discovery.tekoapis.com, chính trang web gọi khi cuộn xuống; không phải API công khai), 40 máy mỗi trang.
+  * Hoàng Hà PC: 7 danh mục máy bộ HHPC, danh sách lấy bằng trình duyệt (Playwright) qua JS của trang;
+    SSD không có trong tên nên đọc thêm trang chi tiết. Bỏ máy kèm màn hình.
   * An Phát: HTML 3 danh mục máy bộ PCAP (văn phòng, đồ họa/workstation, gaming), ?page=N, 30 máy mỗi trang.
 
 Ghi vào bảng pc_builds (mỗi máy 1 dòng, cập nhật last_seen) và pc_build_matches (máy đối thủ giống
@@ -35,7 +37,7 @@ PHONGVU_PAGE_SIZE = 40
 
 def segment_of(name: str, cfg: pb.PcConfig) -> str:
     n = name.lower()
-    if "workstation" in n or "máy trạm" in n or (cfg.gpu and re.match(r"(t\d|a\d|quadro)", cfg.gpu)):
+    if "workstation" in n or "máy trạm" in n or (cfg.gpu and re.match(r"(t\d|a\d|quadro|rtxpro)", cfg.gpu)):
         return "Workstation"
     if "mini" in n or "nuc" in n:
         return "Mini PC"
@@ -134,6 +136,99 @@ def fetch_anphat() -> list[dict]:
     return list(rows.values())
 
 
+HOANGHA = "Hoàng Hà PC"
+HOANGHA_BASE = "https://hoanghapc.vn"
+# Các danh mục máy bộ HHPC (trùng máy giữa danh mục được gộp theo productId)
+HOANGHA_CATEGORIES = ("may-tinh-van-phong", "pc-gaming", "pc-do-hoa", "pc-gia-re",
+                      "pc-ai-tri-tue-nhan-tao", "mini-pc-ai", "pc-dep")
+# Danh sách sản phẩm chỉ lấy được qua Hura.Ajax (JS của chính trang, giống nút "Xem thêm"),
+# gọi thẳng get_json.php bị từ chối -> mở trang bằng trình duyệt thật rồi gọi trong trang.
+# Module là biến const của trang (không nằm trên window), nên kiểm tra bằng typeof.
+_HOANGHA_LIST_JS = """
+async () => {
+  const out = [];
+  for (let p = 1; p < 30; p++) {
+    let j = await Hura.Ajax.getUrl(`/ajax/get_json.php?action=product&action_type=product-list&category=${Module.id}&sort=order&show=30&page=${p}`);
+    if (typeof j === 'string') j = JSON.parse(j);
+    const list = (j && j.list) || [];
+    list.forEach(x => out.push({id: String(x.productId), name: x.productName, price: Number(x.price) || 0,
+      quantity: Number(x.quantity) || 0, url: x.productUrl, summary: x.productSummary || ''}));
+    if (list.length < 30) break;
+  }
+  return out;
+}
+"""
+
+
+def _plain(html_text: str) -> str:
+    import html as _html
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", html_text or ""))).strip()
+
+
+def hoangha_ssd_from_page(page_html: str) -> int | None:
+    """SSD trên trang chi tiết Hoàng Hà: tìm trong phần mô tả máy (từ dòng "CPU :" tới "Đánh giá"),
+    dòng đầu tiên có chữ SSD kèm dung lượng. Menu trang có "SSD Samsung"... nhưng không có dung lượng."""
+    import html as _html
+
+    body = re.sub(r"<script.*?</script>|<style.*?</style>", "", page_html, flags=re.S)
+    lines = [l.strip() for l in _html.unescape(re.sub(r"<[^>]+>", "\n", body)).split("\n") if l.strip()]
+    start = next((i for i, l in enumerate(lines) if re.match(r"(?i)cpu\s*:", l)), 0)
+    end = next((i for i, l in enumerate(lines) if i > start and l.startswith("Đánh giá và bình luận")), len(lines))
+    for line in lines[start:end]:
+        m = re.search(r"(?i)\bssd\b[^|\n]{0,60}?(\d+(?:[.,]\d+)?)\s*(gb|tb)\b", line)
+        if m:
+            return pb._ssd_bucket(pb._to_gb(m.group(1), m.group(2)))
+    return None
+
+
+def fetch_hoangha() -> list[dict]:
+    import httpx
+    from playwright.sync_api import sync_playwright
+
+    raw: dict[str, dict] = {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(user_agent=_UA)
+        for slug in HOANGHA_CATEGORIES:
+            page.goto(f"{HOANGHA_BASE}/{slug}", wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_function("() => window.Hura && Hura.Ajax && typeof Module !== 'undefined' && Module.id", timeout=30000)
+            for it in page.evaluate(_HOANGHA_LIST_JS):
+                raw.setdefault(it["id"], it)
+        browser.close()
+    if not raw:
+        raise RuntimeError("không đọc được máy nào (trang đổi giao diện?)")
+
+    rows = []
+    with httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": _UA}) as client:
+        for it in raw.values():
+            name = re.sub(r"\s+", " ", it["name"] or "").strip()
+            if re.search(r"(?i)màn hình", name):  # máy kèm màn hình: giá không so được
+                continue
+            # Bỏ ngoặc để parse_config đọc cả chuỗi (mô tả có "(2x16GB)" sẽ bị hiểu nhầm là phần cấu hình)
+            text = re.sub(r"[()]", " ", f"{name} / {_plain(it['summary'])}")
+            cfg = pb.parse_config(text)
+            if cfg.cpu and cfg.ram_gb and not cfg.ssd_gb and it["url"]:
+                try:
+                    r = client.get(HOANGHA_BASE + it["url"])
+                    ssd = hoangha_ssd_from_page(r.text) if r.status_code == 200 else None
+                except httpx.HTTPError:
+                    ssd = None
+                if ssd:
+                    cfg = pb.parse_config(f"{text} / SSD {ssd}GB")
+            if not cfg.complete:
+                continue
+            rows.append({
+                "shop": HOANGHA,
+                "shop_id": it["id"],
+                "name": name,
+                "price": float(it["price"]) or None,
+                "stock": it["quantity"],
+                "url": HOANGHA_BASE + it["url"] if it["url"] else None,
+                "config": cfg,
+            })
+    return rows
+
+
 def to_db_row(r: dict, now: str) -> dict:
     cfg: pb.PcConfig = r["config"]
     return {
@@ -170,7 +265,7 @@ def main() -> int:
 
     competitors: dict[str, list[dict]] = {}
     failed = []
-    for shop, fetch in ((PHONGVU, fetch_phongvu), (ANPHAT, fetch_anphat)):
+    for shop, fetch in ((PHONGVU, fetch_phongvu), (ANPHAT, fetch_anphat), (HOANGHA, fetch_hoangha)):
         try:
             competitors[shop] = fetch()
             print(f"{shop}: {len(competitors[shop])} máy tách được cấu hình")

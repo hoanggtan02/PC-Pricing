@@ -1,7 +1,7 @@
 name: Daily PC builds price compare
 # ─────────────────────────────────────────────────────────────────────────────
 # So giá MÁY BỘ theo cấu hình: máy bộ TNC (API getProduct.php) với máy bộ đối thủ
-# (Phong Vũ...). Xem scraper/scraper/sync_pc_builds.py. Chỉ gọi API, không cần trình duyệt.
+# (Phong Vũ, An Phát, Hoàng Hà PC). Xem scraper/scraper/sync_pc_builds.py.
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: scraper
@@ -31,8 +31,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Hoàng Hà PC cần trình duyệt thật (danh sách chỉ lấy được qua JS của trang). Cài như sync.yml:
+      # ép apt dùng IPv4 + timeout để bước cài không treo.
+      - name: Force apt to use IPv4 (fix hanging on archive.ubuntu.com)
+        run: |
+          echo 'Acquire::ForceIPv4 "true";' | sudo tee /etc/apt/apt.conf.d/99force-ipv4
+          echo 'Acquire::Retries "3";' | sudo tee -a /etc/apt/apt.conf.d/99force-ipv4
+          echo 'Acquire::http::Timeout "15";' | sudo tee -a /etc/apt/apt.conf.d/99force-ipv4
+          echo 'Acquire::https::Timeout "15";' | sudo tee -a /etc/apt/apt.conf.d/99force-ipv4
       - name: Install dependencies
-        run: pip install supabase python-dotenv httpx
+        timeout-minutes: 15
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: a
+        run: |
+          pip install supabase python-dotenv httpx playwright
+          python -m playwright install --with-deps chromium
       - name: Sync PC builds
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

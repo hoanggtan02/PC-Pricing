@@ -89,7 +89,7 @@ _CPU_PATTERNS = (
 )
 
 _GPU_RE = re.compile(
-    r"\b(?:(rtx|gtx|gt|rx|arc)\s*[- ]?\s*(\d{3,4})\s*(ti\s*super|ti|super|xt|xtx|gre)?"
+    r"\b(?:(rtx\s*pro|rtx|gtx|gt|rx|arc)\s*[- ]?\s*(\d{3,4})\s*(ti\s*super|ti|super|xt|xtx|gre)?"
     r"|(t\d{3,4}|a\d{3,4}|quadro\s*\w+)"
     r"|vga\s*(?:[a-z]+\s*)?(\d{4})\s*(ti\s*super|ti|super|xt)?)\b",
     re.I,
@@ -108,7 +108,10 @@ def _ram_of(text: str) -> int | None:
     m = re.search(r"(\d)\s*x\s*(\d{1,3})\s*gb", text, re.I)
     if m:
         return int(m.group(1)) * int(m.group(2))
-    m = re.search(r"\bram\s*:?\s*(\d{1,3})\s*g(?:b)?\b", text, re.I)
+    m = re.search(r"\bram\s*:?\s*(?:(?:lp)?ddr\d\w*\s*)?(\d{1,3})\s*g(?:b)?\b", text, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"\|\s*(\d{1,3})\s*gb?\s*(?:(?:lp)?ddr\d\w*\s*)?\|", text, re.I)  # "HHPC CORE i5 12400F | 16G | RTX..."
     if m:
         return int(m.group(1))
     m = re.search(r"(\d{1,3})\s*gb\s*(?:ram|ddr)", text, re.I)
@@ -128,7 +131,7 @@ def _ssd_of(text: str) -> int | None:
 def _gpu_of(text: str) -> str | None:
     for m in _GPU_RE.finditer(text):
         if m.group(1):
-            fam, num, suf = m.group(1).lower(), m.group(2), (m.group(3) or "")
+            fam, num, suf = m.group(1).lower().replace(" ", ""), m.group(2), (m.group(3) or "")
             return f"{fam}{num}{suf}".lower().replace(" ", "")
         if m.group(4):
             return m.group(4).lower().replace(" ", "")
