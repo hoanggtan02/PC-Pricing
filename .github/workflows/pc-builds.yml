@@ -5,6 +5,9 @@ name: Daily PC builds price compare
 # ─────────────────────────────────────────────────────────────────────────────
 
 on:
+  # TẠM: chạy thử (--dry) khi đẩy lên nhánh feat/pc-builds. Gỡ trước khi gộp vào main.
+  push:
+    branches: [feat/pc-builds]
   schedule:
     # 07:30 sáng VN (00:30 UTC)
     - cron: "30 0 * * *"
@@ -38,4 +41,4 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
           TNC_PRODUCT_API_KEY: ${{ secrets.TNC_PRODUCT_API_KEY }}
-        run: python -m scraper.sync_pc_builds ${{ inputs.dry_run && '--dry' || '' }}
+        run: python -m scraper.sync_pc_builds ${{ (inputs.dry_run || github.event_name == 'push') && '--dry' || '' }}
