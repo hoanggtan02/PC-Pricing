@@ -56,5 +56,36 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(c["price"], 12e6)
 
 
+class AnPhatListTest(unittest.TestCase):
+    HTML = """
+<div class='p-item js-p-item  js-p-item' data-id="57628">
+    <a href="/pc-van-phong-pcap-evo-office-pro-o226.html" class="p-img"><img alt="x"/></a>
+    <div class="p-text">
+        <a href="/pc-van-phong-pcap-evo-office-pro-o226.html" class="p-name"> <h3>PC Văn Phòng PCAP EVO Office PRO O226 / Intel Core i5 14400 / RAM 8GB / SSD 256GB / WINDOWS 11 HOME</h3> </a>
+        <del class="p-old-price"> 16.000.000 đ </del>
+        <span class="p-price">
+                12.590.000 đ
+        </span>
+    </div>
+</div>
+<div class='p-item js-p-item' data-id="52306">
+    <div class="p-text">
+        <a href="/pc-gaming-x.html" class="p-name"> <h3>PC GAMING PCAP EVO GM PERFORMANCE RTX 5060 8GB / AMD Ryzen R5 7500F / RAM 16GB / SSD 512GB / FreeDOS</h3> </a>
+        <span class="p-price"> Liên hệ </span>
+    </div>
+</div>
+"""
+
+    def test_parse(self):
+        from scraper.sync_pc_builds import parse_anphat_list
+        rows = parse_anphat_list(self.HTML)
+        self.assertEqual([r["shop_id"] for r in rows], ["57628", "52306"])
+        self.assertEqual(rows[0]["price"], 12590000)
+        self.assertEqual(rows[0]["url"], "https://www.anphatpc.com.vn/pc-van-phong-pcap-evo-office-pro-o226.html")
+        self.assertEqual(rows[0]["config"].key, "i5-14400|8|256|-|win")
+        self.assertIsNone(rows[1]["price"])
+        self.assertEqual(rows[1]["config"].key, "r5-7500f|16|512|rtx5060|dos")
+
+
 if __name__ == "__main__":
     unittest.main()

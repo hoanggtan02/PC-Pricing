@@ -2,7 +2,8 @@
 
   * TNC: API getProduct.php (TNC_PRODUCT_API_KEY).
   * Phong Vũ: API danh sách của trang https://phongvu.vn/c/may-tinh-de-ban-phong-vu
-    (discovery.tekoapis.com, chính trang web gọi khi cuộn xuống), 40 máy mỗi trang.
+    (discovery.tekoapis.com, chính trang web gọi khi cuộn xuống; không phải API công khai), 40 máy mỗi trang.
+  * An Phát: HTML 3 danh mục máy bộ PCAP (văn phòng, đồ họa/workstation, gaming), ?page=N, 30 máy mỗi trang.
 
 Ghi vào bảng pc_builds (mỗi máy 1 dòng, cập nhật last_seen) và pc_build_matches (máy đối thủ giống
 nhất cho từng máy TNC). Máy không còn xuất hiện thì giữ nguyên dòng cũ, dashboard lọc theo last_seen.
@@ -76,6 +77,63 @@ def fetch_phongvu() -> list[dict]:
     return list(rows.values())
 
 
+ANPHAT = "An Phát"
+ANPHAT_BASE = "https://www.anphatpc.com.vn"
+# Danh mục máy bộ PCAP của An Phát (brand=271), mỗi trang 30 máy, phân trang bằng ?page=N
+ANPHAT_CATEGORIES = (
+    "/pcap-may-tinh-an-phat.html?brand=271",
+    "/pcap-do-hoaworkstation_dm1859.html?brand=271",
+    "/pcap-gaming.html?brand=271",
+)
+_ANPHAT_ITEM_RE = re.compile(r"""<div class='p-item[^']*' data-id="(\d+)">(.*?)(?=<div class='p-item|<div class="paging|$)""", re.S)
+_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
+
+def parse_anphat_list(page_html: str) -> list[dict]:
+    """Tách máy từ HTML trang danh mục An Phát. Giá "Liên hệ"/0 -> price None."""
+    import html as _html
+
+    rows = []
+    for item_id, block in _ANPHAT_ITEM_RE.findall(page_html):
+        m_name = re.search(r'<a href="([^"]+)" class="p-name">\s*(?:<h3>)?(.*?)(?:</h3>)?\s*</a>', block, re.S)
+        if not m_name:
+            continue
+        name = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", "", m_name.group(2)))).strip()
+        m_price = re.search(r'<span class="p-price">\s*([\d.]+)\s*đ', block)
+        price = float(m_price.group(1).replace(".", "")) if m_price else 0
+        href = m_name.group(1)
+        rows.append({
+            "shop": ANPHAT,
+            "shop_id": item_id,
+            "name": name,
+            "price": price or None,
+            "stock": None,
+            "url": href if href.startswith("http") else ANPHAT_BASE + href,
+            "config": pb.parse_config(name),
+        })
+    return rows
+
+
+def fetch_anphat() -> list[dict]:
+    import httpx
+
+    rows: dict[str, dict] = {}
+    with httpx.Client(timeout=30, follow_redirects=True, headers={"User-Agent": _UA}) as client:
+        for path in ANPHAT_CATEGORIES:
+            for page in range(1, 30):
+                r = client.get(f"{ANPHAT_BASE}{path}&page={page}")
+                r.raise_for_status()
+                items = parse_anphat_list(r.text)
+                if not items:
+                    break
+                for it in items:
+                    if it["config"].complete:
+                        rows.setdefault(it["shop_id"], it)
+    if not rows:
+        raise RuntimeError("không đọc được máy nào (trang đổi giao diện?)")
+    return list(rows.values())
+
+
 def to_db_row(r: dict, now: str) -> dict:
     cfg: pb.PcConfig = r["config"]
     return {
@@ -112,7 +170,7 @@ def main() -> int:
 
     competitors: dict[str, list[dict]] = {}
     failed = []
-    for shop, fetch in ((PHONGVU, fetch_phongvu),):
+    for shop, fetch in ((PHONGVU, fetch_phongvu), (ANPHAT, fetch_anphat)):
         try:
             competitors[shop] = fetch()
             print(f"{shop}: {len(competitors[shop])} máy tách được cấu hình")
