@@ -21,6 +21,8 @@ categories:
     name_exclude: "giá đỡ|gia do|giá treo|gia treo|tay treo|arm|mount|chân màn"
     tnc: "https://www.tnc.com.vn/man-hinh-lcd.html?p={page}"   # TNC category page (all brands)
     paths:                                         # category-path sites (no search box)
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "man-hinh"
       phongvu: "https://phongvu.vn/c/man-hinh-may-tinh"
       tgdd:    "https://www.thegioididong.com/man-hinh-may-tinh"
       fptshop: "https://fptshop.com.vn/man-hinh"
@@ -51,6 +53,8 @@ categories:
     name_exclude: "mainboard|bo mạch|main\\b|tản nhiệt|tan nhiet|quạt|fan\\b|keo tản|thermal|cooler|^laptop|^pc\\b|^máy|barebone|combo"
     tnc: "https://www.tnc.com.vn/cpu.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "cpu"
       phongvu: "https://phongvu.vn/c/cpu"
       fptshop: "https://fptshop.com.vn/linh-kien/cpu"
       gearvn:  "https://gearvn.com/collections/cpu-bo-vi-xu-ly"
@@ -78,6 +82,8 @@ categories:
     name_exclude: "^laptop|capture|sound card|card âm thanh|card mạng|card mang|network card|card wifi|mainboard|bo mạch|máy chiếu|may chieu|projector|mini pc|máy tính trạm|may tinh tram|workstation|máy bộ|cáp|bộ chuyển|giá đỡ|gia do|bộ dựng|holder|dịch vụ|sửa chữa"
     tnc: "https://www.tnc.com.vn/vga-card.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "vga"
       phongvu: "https://phongvu.vn/c/card-man-hinh-vga"
       fptshop: "https://fptshop.com.vn/linh-kien/card-man-hinh"
       gearvn:  "https://gearvn.com/collections/vga-card-man-hinh"
@@ -98,6 +104,8 @@ categories:
     name_exclude: "^laptop|tản nhiệt|tan nhiet|combo|nguồn|\\bpsu\\b"
     tnc: "https://www.tnc.com.vn/mainboard.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "mainboard"
       phongvu: "https://phongvu.vn/c/bo-mach-chu-mainboard"
       fptshop: "https://fptshop.com.vn/linh-kien/mainboard"
       gearvn:  "https://gearvn.com/collections/mainboard-bo-mach-chu"
@@ -199,6 +207,8 @@ categories:
     name_exclude: "^laptop|bao da|ốp|op lung|bàn phím|ban phim|bút|but cam ung|cường lực|cuong luc|dán màn|sạc|cáp"
     tnc: "https://www.tnc.com.vn/may-tinh-bang-1592444847.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "tablet"
       phongvu: "https://phongvu.vn/c/may-tinh-bang"
       fptshop: "https://fptshop.com.vn/may-tinh-bang"
       tgdd: "https://www.thegioididong.com/may-tinh-bang"
@@ -225,6 +235,8 @@ categories:
     name_exclude: "^laptop|ram laptop|sodimm|so-dimm|máy chủ|may chu|server|poweredge|proliant|thinksystem|máy trạm|may tram|workstation|^pcap|thẻ nhớ|the nho|ổ cứng|o cung|ssd|tản|led ram"
     tnc: "https://www.tnc.com.vn/ram.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "ram"
       phongvu: "https://phongvu.vn/c/ram"
       fptshop: "https://fptshop.com.vn/linh-kien/ram"
       phucanh: "https://www.phucanh.vn/bo-nho-trong-linh-kien-pc.html"
@@ -250,6 +262,8 @@ categories:
     name_exclude: "^laptop|hdd|hard disk|box ổ|docking|thẻ nhớ|the nho|usb"
     tnc: "https://www.tnc.com.vn/o-cung-ssd.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "ssd"
       phongvu: "https://phongvu.vn/c/o-cung-ssd"
       fptshop: "https://fptshop.com.vn/linh-kien/o-cung"
       phucanh: "https://www.phucanh.vn/o-cung-the-ran-ssd.html"
@@ -272,6 +286,8 @@ categories:
     name_exclude: "^laptop|\\bssd\\b|box ổ|docking|thẻ nhớ|the nho|usb"
     tnc: "https://www.tnc.com.vn/hdd.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "hdd"
       phongvu: "https://phongvu.vn/c/o-cung-hdd"
       fptshop: "https://fptshop.com.vn/tim-kiem?tab=kham-pha&s=hdd&categories=o-cung-hdd&page={page}"
       phucanh: "https://www.phucanh.vn/o-cung-hdd.html"
@@ -296,6 +312,8 @@ categories:
     name_exclude: "^laptop|lót|lot|kê tay|ke tay|combo|chuột|chuot|cover|film|skin"
     tnc: "https://www.tnc.com.vn/keyboard.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "ban-phim"
       phongvu: "https://phongvu.vn/search?router=productListing&query=ban-phim"
       tgdd:    "https://www.thegioididong.com/tim-kiem?key=ban+phim"
       fptshop: "https://fptshop.com.vn/tim-kiem?tab=kham-pha&s=ban+phim&categories=ban-phim&page={page}"
@@ -318,6 +336,8 @@ categories:
     name_exclude: "^laptop|lót|lot|pad|combo|bàn phím|ban phim|dây|day chuot|cáp"
     tnc: "https://www.tnc.com.vn/mouse.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "chuot-may-tinh"
       phongvu: "https://phongvu.vn/search?router=productListing&query=chuot-may-tinh"
       tgdd:    "https://www.thegioididong.com/tim-kiem?key=chuot+may+tinh"
       fptshop: "https://fptshop.com.vn/tim-kiem?tab=kham-pha&s=chuot&categories=chuot&page={page}"
@@ -355,6 +375,8 @@ categories:
     name_exclude: "^laptop|ip camera|camera ip|camera an ninh|camera giám sát|giam sat"
     tnc: "https://www.tnc.com.vn/webcam.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "webcam"
       phongvu: "https://phongvu.vn/search?router=productListing&query=webcam"
       tgdd:    "https://www.thegioididong.com/tim-kiem?key=webcam"
       fptshop: "https://fptshop.com.vn/tim-kiem?tab=kham-pha&s=webcam&categories=webcam&page={page}"
@@ -517,6 +539,8 @@ categories:
     # TODO: xác minh URL 3 site này QUA PROXY VN (chúng chặn IP ngoài VN — không kiểm tra trực tiếp
     # được). Nếu URL sai, scraper trả 0 cho site đó; sửa URL rồi chạy lại --dry để xác nhận.
     paths:                                         # category-path sites (no search box)
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: ["pc", "mini-pc"]
       # Phong Vũ: dùng endpoint tìm-kiếm `search?router=productListing&query=` — trang này CÓ
       # .att-product-detail-latest-price mà parser đọc được (khác /tim-kiem?q= vốn không có giá).
       phongvu: "https://phongvu.vn/c/may-tinh-de-ban"
@@ -582,6 +606,8 @@ categories:
     name_exclude: "^laptop|^màn hình|^man hinh|chuột|chuot|bàn phím|ban phim|tai nghe|loa \\b|ổ cứng|o cung|ram\\b|ssd\\b|router|switch|webcam|usb\\b"
     tnc: "https://www.tnc.com.vn/phan-mem.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: "phan-mem"
       phongvu:    "https://phongvu.vn/c/phan-mem"
       anphat:     "https://www.anphatpc.com.vn/phan-mem_dm401.html"
       gearvn:     "https://gearvn.com/collections/phan-mem"
@@ -626,6 +652,8 @@ categories:
     name_exclude: "cáp|cap audio|cáp chia|cap chia|đầu chuyển|dau chuyen|giá đỡ|gia do|bao đựng|bao dung|đệm|dem tai|đệm mút|foam|amp\\b|\\bdac\\b|soundcard|sound card"
     tnc: "https://www.tnc.com.vn/thiet-bi-am-thanh.html?p={page}"
     paths:
+      # Xgear (Haravan): handle collection, đọc qua /collections/<handle>/products.json
+      xgear: ["tai-nghe", "loa", "microphone"]
       phongvu: "https://phongvu.vn/c/tai-nghe"
       tgdd:    "https://www.thegioididong.com/tai-nghe-nhung"
       phucanh: "https://www.phucanh.vn/tainghe.html"

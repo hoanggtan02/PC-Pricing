@@ -40,6 +40,7 @@ PER_COMPETITOR_CONCURRENCY = {
     "An Khang": 2,  # Đặt concurrency = 2 cho An Khang để tránh Server Disconnect
     "Wifi.com.vn": 2,  # httpx + Googlebot UA — giới hạn 2 request song song để tránh Server Disconnect
     "Laptop World": 4,  # SSR tĩnh phản hồi nhanh
+    "Xgear": 4,  # JSON Haravan, nhẹ
 }
 
 MIN_VALID_PRICE = 500
@@ -633,6 +634,52 @@ def _record_failure(
 _GOOGLEBOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 _HTTPX_COMPETITORS = {"Wifi.com.vn"}  # Các site dùng httpx thay Playwright
 
+# Site chạy Haravan: mỗi trang sản phẩm có bản JSON <url>.json ({"product": {...}}, giá tính bằng
+# đồng) với các biến thể giá + còn hàng. Giá chọn giống discover_xgear.pick_price.
+# KHÔNG dùng <url>.js: bản đó ghi giá nhân 100 (40.990.000đ -> 4099000000).
+_HARAVAN_COMPETITORS = {"Xgear"}
+_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
+
+async def _scrape_haravan_source(
+    competitor: str, sku: str, url: str, client,
+    dry_run: bool, failures: list[dict] | None,
+    results: dict | None = None,
+) -> bool:
+    import httpx
+    from .discover_xgear import pick_price
+
+    json_url = url.split("?", 1)[0].split("#", 1)[0].rstrip("/") + ".json"
+    try:
+        async with httpx.AsyncClient(headers={"User-Agent": _BROWSER_UA}, timeout=20,
+                                     follow_redirects=True) as hclient:
+            resp = await hclient.get(json_url)
+        if resp.status_code != 200:
+            reason = f"HTTP {resp.status_code}" + (" (sản phẩm đã gỡ?)" if resp.status_code == 404 else "")
+            print(f"  ❌ {competitor} - {sku}: {reason} ({url})")
+            if failures is not None:
+                _record_failure(failures, competitor, sku, url, reason)
+            return False
+        data = resp.json()
+        data = data.get("product") or data
+        price, in_stock = pick_price(data.get("variants") or [])
+        if price is None:  # mọi biến thể giá 0 = liên hệ
+            price, in_stock = 0, False
+        flag = "" if in_stock else "  [Liên hệ/hết hàng]"
+        print(f"  ✅ {competitor} - {sku}: {price:,} VND{flag}")
+        if results is not None:
+            results["last_price"] = price
+        if not dry_run:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, insert_price, client, sku, competitor, price, in_stock, False)
+        return True
+    except Exception as e:
+        msg = str(e).splitlines()[0][:80] if str(e) else type(e).__name__
+        print(f"  ❌ {competitor} - {sku}: Lỗi đọc JSON [{msg}]")
+        if failures is not None:
+            _record_failure(failures, competitor, sku, url, f"[haravan] {msg}")
+        return False
+
 _PRICE_PATTERN = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
 
 
@@ -763,6 +810,12 @@ async def scrape_source(
         if failures is not None:
             _record_failure(failures, competitor, sku, url, "URL không hợp lệ")
         return False
+
+    # Site Haravan có JSON sản phẩm (/products/<handle>.js) — đọc thẳng, không cần trình duyệt
+    if competitor in _HARAVAN_COMPETITORS:
+        return await _scrape_haravan_source(
+            competitor, sku, url, client, dry_run, failures, results
+        )
 
     # Các site Cloudflare Turnstile — dùng httpx + Googlebot UA thay vì Playwright
     if competitor in _HTTPX_COMPETITORS:

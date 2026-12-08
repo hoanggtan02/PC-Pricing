@@ -75,6 +75,7 @@ jobs:
           - { id: laptopworld, competitor: "Laptop World" }
           # Có 45 link active nhưng trước 30/11/2026 chưa có job nào cào.
           - { id: vuhoang,     competitor: "Vũ Hoàng Telecom" }
+          - { id: xgear,       competitor: "Xgear" }
     defaults:
       run:
         working-directory: scraper
