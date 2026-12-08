@@ -26,6 +26,7 @@ dashboard/dist/
 /.github/workflows/*
 !/.github/workflows/scrape.yml
 !/.github/workflows/sync.yml
+!/.github/workflows/pc-builds.yml
 !/scraper/
 !/scraper/**
 

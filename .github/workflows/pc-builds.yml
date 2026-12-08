@@ -1,0 +1,41 @@
+name: Daily PC builds price compare
+# ─────────────────────────────────────────────────────────────────────────────
+# So giá MÁY BỘ theo cấu hình: máy bộ TNC (API getProduct.php) với máy bộ đối thủ
+# (Phong Vũ...). Xem scraper/scraper/sync_pc_builds.py. Chỉ gọi API, không cần trình duyệt.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    # 07:30 sáng VN (00:30 UTC)
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Chạy thử (không ghi vào DB)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: daily-pc-builds
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: scraper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install supabase python-dotenv httpx
+      - name: Sync PC builds
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TNC_PRODUCT_API_KEY: ${{ secrets.TNC_PRODUCT_API_KEY }}
+        run: python -m scraper.sync_pc_builds ${{ inputs.dry_run && '--dry' || '' }}

@@ -1,0 +1,60 @@
+import unittest
+
+from scraper.pc_builds import PcConfig, best_match, compare, parse_config
+
+
+class ParseConfigTest(unittest.TestCase):
+    def check(self, title, key):
+        self.assertEqual(parse_config(title).key, key, title)
+
+    def test_tnc_titles(self):
+        self.check("Máy bộ TNC Văn Phòng I510400-16G-1T-W11H (I5 10400/ Ram 16GB/ SSD 1TB/ Windows 11 Home)",
+                   "i5-10400|16|1024|-|win")
+        self.check("Máy bộ TNC Văn Phòng I3114 (I3 14100/ Ram 8GB/ SSD 500GB)", "i3-14100|8|512|-|dos")
+        self.check("Máy bộ TNC Gaming 14700F (I7 14700F/ Ram 16GB/ SSD 500GB/ VGA 3060 12GB OC)",
+                   "i7-14700f|16|512|rtx3060|dos")
+        self.check("Máy bộ TNC Gaming U7265KFR32S1TV5070T (Ultra 7 265KF/ Ram 32GB/ SSD 1TB/ VGA 5070 Ti 16GB OC)",
+                   "u7-265kf|32|1024|rtx5070ti|dos")
+        self.check("Máy bộ TNC Workstation 12400F (I5 12400F/ Ram 32GB/ SSD 1TB/ VGA T400 4GB)",
+                   "i5-12400f|32|1024|t400|dos")
+        self.check("Máy bộ TNC Văn Phòng (Ryzen 3 3200G/ Ram 8GB/ SSD 256GB)", "r3-3200g|8|256|-|dos")
+
+    def test_phongvu_titles(self):
+        self.check("PC PV Home Office MT I50249 (i5-14400/ 1 x 16GB/ 1TB SSD/ Free DOS)", "i5-14400|16|1024|-|dos")
+        self.check("PC PV Pro Office MT A50257 (AMD Ryzen™ 5 3400G/ 1 x 16GB/ 256GB SSD/ Free DOS)",
+                   "r5-3400g|16|256|-|dos")
+        self.check("PC PV Gaming Apollo TM032 (AMD Ryzen 5 7500F/ GeForce RTX 3050/ 1 x 16GB/ 1TB SSD/ Free DOS)",
+                   "r5-7500f|16|1024|rtx3050|dos")
+        self.check("PC PV Pro Office MT A50256 (AMD Ryzen 5 5500/ Radeon RX 6500 XT/ 1 x 16GB/ 512GB SSD/ Free DOS)",
+                   "r5-5500|16|512|rx6500xt|dos")
+
+    def test_x3d_cpus(self):
+        self.check("PC PV Gaming Hera H018 (AMD Ryzen™ 7 7800X3D/ GeForce RTX 5070Ti/ 2 x 16GB/ 1TB SSD/ Free DOS)",
+                   "r7-7800x3d|32|1024|rtx5070ti|dos")
+        self.check("PC PV Gaming Hera TH023 (AMD Ryzen™ 9 9950X3D2/ GeForce RTX 5090/ 2 x 32GB/ 1TB SSD/ Free DOS)",
+                   "r9-9950x3d2|64|1024|rtx5090|dos")
+
+    def test_hdd_only_is_incomplete(self):
+        self.assertFalse(parse_config("Máy bộ TNC Văn Phòng I5412 (I5 12400/ Ram 16GB/ HDD 1TB)").complete)
+
+
+class CompareTest(unittest.TestCase):
+    a = PcConfig("i5-14400", 16, 512, None, True)
+
+    def test_levels(self):
+        self.assertEqual(compare(self.a, PcConfig("i5-14400", 16, 512, None, True)).level, "exact")
+        near = compare(self.a, PcConfig("i5-14400", 16, 512, None, False))
+        self.assertEqual((near.level, near.diffs), ("near", ["TNC có Windows"]))
+        self.assertEqual(compare(self.a, PcConfig("i5-12400", 16, 512, None, True)).level, "segment")
+        self.assertIsNone(compare(self.a, PcConfig("i5-12400", 16, 512, "rtx3050", True)))
+        self.assertIsNone(compare(self.a, PcConfig("i7-14700", 16, 512, None, True)))
+
+    def test_best_match_prefers_fewer_diffs(self):
+        cands = [{"config": PcConfig("i5-14400", 8, 256, None, False), "price": 9e6},
+                 {"config": PcConfig("i5-14400", 16, 512, None, False), "price": 12e6}]
+        m, c = best_match(self.a, cands)
+        self.assertEqual(c["price"], 12e6)
+
+
+if __name__ == "__main__":
+    unittest.main()
