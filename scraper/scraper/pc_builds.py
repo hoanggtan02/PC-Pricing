@@ -45,7 +45,8 @@ class PcConfig:
     cpu: str | None          # vd "i5-14400", "r5-5600gt", "u7-265kf", "c5-120u"
     ram_gb: int | None       # tổng dung lượng RAM
     ssd_gb: int | None       # đã gom nhóm: 128/256/512/1024/2048...
-    gpu: str | None          # card rời, vd "rtx3050", "rtx5070ti", "rx6500xt", "t400"; None = đồ họa tích hợp
+    gpu: str | None          # card rời, vd "rtx3050", "rtx5070ti", "rx6500xt", "t400"; "vga" = có card nhưng không ghi model;
+                             # None = đồ họa tích hợp
     windows: bool            # có kèm Windows bản quyền
 
     @property
@@ -86,14 +87,24 @@ _CPU_PATTERNS = (
     (re.compile(r"\b(g\d{4}[a-z]?)\b", re.I), "{0}"),
     # Xeon E-2324G / W-2223
     (re.compile(r"\bxeon\s*([ew])\s*-?\s*(\d{4}[a-z]?)\b", re.I), "xeon-{0}{1}"),
+    # Intel N97 / N100 / N150 (mini PC)
+    (re.compile(r"\b(n\d{2,3})\b", re.I), "{0}"),
 )
 
 _GPU_RE = re.compile(
-    r"\b(?:(rtx\s*pro|rtx|gtx|gt|rx|arc)\s*[- ]?\s*(\d{3,4})\s*(ti\s*super|ti|super|xt|xtx|gre)?"
+    r"\b(?:(rtx\s*pro|rtx|gtx|gt|rx|arc)\s*[- ]?\s*(\d{3,4})\s*(ti\s*super|ti|super|xtx|xt|gre|s)?"
     r"|(t\d{3,4}|a\d{3,4}|quadro\s*\w+)"
-    r"|vga\s*(?:[a-z]+\s*)?(\d{4})\s*(ti\s*super|ti|super|xt)?)\b",
+    # "VGA 3050 6GB", "VGA 4000 ADA". Chỉ nhận chữ hãng trước số, để "VGA A1000"/"VGA T400" rơi về nhánh trên.
+    r"|vga\s*(?:(?:nvidia|geforce)\s*)?(\d{4})\s*(ti\s*super|ti|super|xt|ada)?)\b",
     re.I,
 )
+# Có card rời nhưng không ghi model, vd TNC "VGA 4GB"
+_GPU_UNKNOWN_RE = re.compile(r"\bvga\s*\d{1,2}\s*gb?\b", re.I)
+
+
+def _gpu_suffix(suf: str | None) -> str:
+    suf = (suf or "").lower().replace(" ", "")
+    return "super" if suf == "s" else suf  # "4070S", "1660S" = SUPER
 
 
 def _cpu_of(text: str) -> str | None:
@@ -122,23 +133,29 @@ def _ram_of(text: str) -> int | None:
 
 
 def _ssd_of(text: str) -> int | None:
-    m = (re.search(r"ssd\s*:?\s*(\d+(?:[.,]\d+)?)\s*(gb|tb|g|t)\b", text, re.I)
-         or re.search(r"(\d+(?:[.,]\d+)?)\s*(gb|tb)\s*(?:ssd|nvme|pcie|m\.2)", text, re.I)
-         or re.search(r"-\d{1,3}g-(\d+)(g|t)\b", text, re.I))
-    return _ssd_bucket(_to_gb(m.group(1), m.group(2))) if m else None
+    # Bỏ số < 100GB: mô tả hay có "16GB PCIe", "32GB NVMe"... không phải dung lượng SSD
+    for rx in (r"ssd\s*:?\s*(\d+(?:[.,]\d+)?)\s*(gb|tb|g|t)\b",
+               r"(\d+(?:[.,]\d+)?)\s*(gb|tb)\s*(?:ssd|nvme|pcie|m\.2)",
+               r"-\d{1,3}g-(\d+)(g|t)\b",
+               r"ssd\s*:?\s*(\d{3,4})()(?=\s*[/|)])"):  # "SSD 500/" quên ghi đơn vị -> GB
+        for m in re.finditer(rx, text, re.I):
+            gb = _to_gb(m.group(1), m.group(2) or "g")
+            if gb >= 100:
+                return _ssd_bucket(gb)
+    return None
 
 
 def _gpu_of(text: str) -> str | None:
     for m in _GPU_RE.finditer(text):
         if m.group(1):
-            fam, num, suf = m.group(1).lower().replace(" ", ""), m.group(2), (m.group(3) or "")
-            return f"{fam}{num}{suf}".lower().replace(" ", "")
+            return f"{m.group(1).lower().replace(' ', '')}{m.group(2)}{_gpu_suffix(m.group(3))}"
         if m.group(4):
             return m.group(4).lower().replace(" ", "")
         if m.group(5):  # "VGA 3050 6GB" -> đoán NVIDIA RTX theo số
-            num, suf = m.group(5), (m.group(6) or "")
-            fam = "gtx" if num.startswith("16") else "rtx"
-            return f"{fam}{num}{suf}".lower().replace(" ", "")
+            num = m.group(5)
+            return f"{'gtx' if num.startswith('16') else 'rtx'}{num}{_gpu_suffix(m.group(6))}"
+    if _GPU_UNKNOWN_RE.search(text):
+        return "vga"
     return None
 
 

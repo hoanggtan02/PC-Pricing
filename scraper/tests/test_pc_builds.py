@@ -7,6 +7,28 @@ class ParseConfigTest(unittest.TestCase):
     def check(self, title, key):
         self.assertEqual(parse_config(title).key, key, title)
 
+    def test_gpu_variants(self):
+        # "S" = SUPER; "VGA A1000" là card workstation, không phải RTX 1000; "VGA 4GB" = có card, không ghi model
+        self.check("Máy bộ TNC x MSI DRAGON LEGEND (i9 14900KF/ Ram 32GB/ SSD 500 GB/ RTX 4070S 12GB/ 3Y)",
+                   "i9-14900kf|32|512|rtx4070super|dos")
+        self.check("PC GAMING PCAP EVO GM ADVANCED GTX 1660S 6GB / AMD Ryzen 5 5500 / RAM 16GB / SSD 256GB / FreeDOS",
+                   "r5-5500|16|256|gtx1660super|dos")
+        self.check("Máy bộ TNC Workstation 14700F (I7 14700F/ Ram 16GB/ SSD 500GB/ VGA A1000 8GB)",
+                   "i7-14700f|16|512|a1000|dos")
+        self.check("Máy bộ TNC Workstation AI (Ryzen 9 9900X/ Ram 64GB/ SSD 1TB/ VGA 4500 ADA 24GB ECC)",
+                   "r9-9900x|64|1024|rtx4500ada|dos")
+        self.check("Máy bộ TNC I5412F (I5 12400F/ Ram 8GB/ SSD 500GB/ VGA 4GB)", "i5-12400f|8|512|vga|dos")
+
+    def test_mini_pc_and_ssd_without_unit(self):
+        self.check("Máy bộ TNC Mini PC MPCN97R8S256 (N97/ Ram 8GB/ SSD 256GB)", "n97|8|256|-|dos")
+        self.check("Máy bộ TNC x Gigabyte AORUS ELITE (i7-14700KF/ Ram 16GB/ SSD 500/ VGA 5070 12GB OC)",
+                   "i7-14700kf|16|512|rtx5070|dos")
+
+    def test_ssd_ignores_small_numbers(self):
+        # mô tả có "16GB PCIe" không được hiểu là SSD 16GB
+        self.check("HHPC ULTRA 7 270K | 32G DDR5 | RTX 5070 12GB / Bus 16GB PCIe / SSD 1TB NVMe",
+                   "u7-270k|32|1024|rtx5070|dos")
+
     def test_tnc_titles(self):
         self.check("Máy bộ TNC Văn Phòng I510400-16G-1T-W11H (I5 10400/ Ram 16GB/ SSD 1TB/ Windows 11 Home)",
                    "i5-10400|16|1024|-|win")
@@ -95,6 +117,12 @@ class HoangHaTest(unittest.TestCase):
         <h3>Ổ SSD</h3><p>, HDD: SSD TeamGroup G50 512GB M.2 PCIe Gen4 x4</p>
         <div>Đánh giá và bình luận</div><div>SSD Samsung 990 Pro 2TB</div>"""
         self.assertEqual(hoangha_ssd_from_page(page), 512)
+
+    def test_ssd_from_heading_then_next_line(self):
+        from scraper.sync_pc_builds import hoangha_ssd_from_page
+        page = """<div>CPU: AMD RYZEN 9 9950X</div><p>hỗ trợ SSD Gen5, USB4 40Gbps</p>
+        <h3>Ổ SSD</h3><p>990 Pro 1TB PCIe NVMe 4.0x4</p><div>Đánh giá và bình luận</div>"""
+        self.assertEqual(hoangha_ssd_from_page(page), 1024)
 
     def test_names(self):
         self.assertEqual(parse_config("HHPC CORE i5 12400F | 16G | NVIDIA RTX 3050 6G / SSD 512GB").key,

@@ -76,6 +76,8 @@ def fetch_phongvu() -> list[dict]:
                 }
             if len(products) < PHONGVU_PAGE_SIZE:
                 break
+    if not rows:  # API đổi -> báo lỗi để giữ kết quả cũ, không xóa so khớp của Phong Vũ
+        raise RuntimeError("không đọc được máy nào (API đổi?)")
     return list(rows.values())
 
 
@@ -174,9 +176,15 @@ def hoangha_ssd_from_page(page_html: str) -> int | None:
     lines = [l.strip() for l in _html.unescape(re.sub(r"<[^>]+>", "\n", body)).split("\n") if l.strip()]
     start = next((i for i, l in enumerate(lines) if re.match(r"(?i)cpu\s*:", l)), 0)
     end = next((i for i, l in enumerate(lines) if i > start and l.startswith("Đánh giá và bình luận")), len(lines))
-    for line in lines[start:end]:
+    part = lines[start:end]
+    cap = re.compile(r"(?i)(\d+(?:[.,]\d+)?)\s*(gb|tb)\b")
+    for i, line in enumerate(part):
+        # "SSD: Samsung 990 Pro 1TB" trên cùng một dòng
         m = re.search(r"(?i)\bssd\b[^|\n]{0,60}?(\d+(?:[.,]\d+)?)\s*(gb|tb)\b", line)
-        if m:
+        # hoặc tiêu đề "Ổ SSD" rồi vài dòng dưới là "990 Pro 1TB PCIe NVMe 4.0x4"
+        if not m and re.fullmatch(r"(?i)(ổ\s*(cứng\s*)?)?ssd\s*:?", line):
+            m = next((c for c in (cap.search(l) for l in part[i + 1:i + 4]) if c), None)
+        if m and pb._to_gb(m.group(1), m.group(2)) >= 100:
             return pb._ssd_bucket(pb._to_gb(m.group(1), m.group(2)))
     return None
 
