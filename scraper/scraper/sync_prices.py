@@ -399,11 +399,13 @@ def load_reference_prices(client) -> None:
 
 def price_is_implausible(sku: str, competitor: str, price: int) -> float | None:
     """Trả về giá mốc (trung vị các cửa hàng khác) nếu `price` lệch quá xa, ngược lại None."""
-    # Giá của chính TNC luôn ghi nguyên — nhập sai trên web TNC cần được thấy để sửa.
-    if not price or price <= 0 or competitor == "Thành Nhân":
+    # Áp dụng cả cho giá TNC: web TNC từng nhập sai (286.000.869đ cho màn 2,9 triệu, 3.290.000đ cho
+    # laptop 33 triệu) — không ghi để dashboard không hiện số sai; dòng ⛔ trong log báo cần sửa web.
+    if not price or price <= 0:
         return None
     others = sorted(v for c, v in _REF_PRICES.get(sku, {}).items() if c != competitor)
-    if not others:
+    # Với giá TNC cần ít nhất 2 đối thủ làm mốc: 1 đối thủ có thể chính nó đọc sai (GearVN 1.000.000đ).
+    if not others or (competitor == "Thành Nhân" and len(others) < 2):
         return None
     n = len(others)
     ref = others[n // 2] if n % 2 else (others[n // 2 - 1] + others[n // 2]) / 2

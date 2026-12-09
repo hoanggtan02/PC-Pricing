@@ -17,8 +17,11 @@ def test_price_is_implausible():
     assert sp.price_is_implausible("AL16", "GearVN", 25_990_000) is None
     assert sp.price_is_implausible("AL16", "An Phát PC", 30_000_000) is None
     assert sp.price_is_implausible("AL16", "An Phát PC", 200_000_000) is not None
-    assert sp.price_is_implausible("AL16", "Thành Nhân", 286_000_869) is None  # TNC không chặn
+    assert sp.price_is_implausible("AL16", "Thành Nhân", 286_000_869) is not None  # chặn cả TNC
+    assert sp.price_is_implausible("AL16", "Thành Nhân", 23_990_000) is None
     assert sp.price_is_implausible("NEW", "GearVN", 1) is None  # chưa có mốc
+    sp._REF_PRICES["ONE"] = {"Thành Nhân": 25_990_000, "GearVN": 1_000_000}
+    assert sp.price_is_implausible("ONE", "Thành Nhân", 25_990_000) is None  # 1 đối thủ: không chặn TNC
     assert sp.price_is_implausible("AL16", "GearVN", 0) is None
 
 
