@@ -118,7 +118,9 @@ SELECTORS = {
     "CellphoneS": [".product__price--show", ".sale-price", "[itemprop='price']"],
     "GearVN": [".product-price", ".pro-price", ".price-current"],
     "Thành Nhân": [".new-price", ".deal-price-value", ".product-price"],
-    "An Phát PC": [".js-pro-total-price", ".p-price", ".d-pro-price", ".price-current"],
+    # Ô giá chính nằm trong .product-info-container; khối "sản phẩm đã xem" (JS) cũng có
+    # .js-pro-total-price của SP khác (2026-12: màn Samsung G5 bị ghi giá 25.999.000đ của Asus S16).
+    "An Phát PC": [".product-info-container .js-pro-total-price", ".p-price", ".d-pro-price", ".price-current"],
     "Phong Vũ": [".css-1755xpx", ".product-price", ".price-current", "span[class*='price']"],
     "Hà Nội Computer": [".dpro-p-price", ".price-current", ".product-price"],
     "Memoryzone": [".product-price", ".price-current"],
@@ -370,6 +372,64 @@ def extract_labeled_price(text: str) -> int | None:
         if price and price > 1_000:
             return price
     return None
+
+
+
+# ── Chặn giá vô lý trước khi ghi DB ───────────────────────────────────────────────────────────
+# Giá cào được mà lệch quá xa giá các cửa hàng KHÁC của cùng SKU gần như chắc chắn là đọc nhầm số
+# (voucher "Giảm ngay 1.000.000đ" trên GearVN, giá sản phẩm trên trang chủ khi link An Phát bị gỡ...).
+# Phát hiện 2026-12 khi rà toàn bộ dữ liệu: các chênh lệch THẬT giữa các shop đều nằm trong 0,4x–2,5x.
+PRICE_SANITY_LOW, PRICE_SANITY_HIGH = 0.2, 5.0
+_REF_PRICES: dict[str, dict[str, float]] = {}  # sku -> {competitor: giá}
+
+
+def load_reference_prices(client) -> None:
+    """Nạp giá hiện tại (>0) của mọi cửa hàng từ latest_prices_cache để làm mốc so sánh."""
+    _REF_PRICES.clear()
+    start = 0
+    while True:
+        rows = (client.table("latest_prices_cache").select("sku,competitor,price")
+                .gt("price", 0).range(start, start + 999).execute().data) or []
+        for r in rows:
+            _REF_PRICES.setdefault(r["sku"], {})[r["competitor"]] = float(r["price"])
+        if len(rows) < 1000:
+            break
+        start += 1000
+
+
+def price_is_implausible(sku: str, competitor: str, price: int) -> float | None:
+    """Trả về giá mốc (trung vị các cửa hàng khác) nếu `price` lệch quá xa, ngược lại None."""
+    # Giá của chính TNC luôn ghi nguyên — nhập sai trên web TNC cần được thấy để sửa.
+    if not price or price <= 0 or competitor == "Thành Nhân":
+        return None
+    others = sorted(v for c, v in _REF_PRICES.get(sku, {}).items() if c != competitor)
+    if not others:
+        return None
+    n = len(others)
+    ref = others[n // 2] if n % 2 else (others[n // 2 - 1] + others[n // 2]) / 2
+    if price < ref * PRICE_SANITY_LOW or price > ref * PRICE_SANITY_HIGH:
+        return ref
+    return None
+
+
+def _insert_checked(client, sku, competitor, price, in_stock=True, is_used=False) -> None:
+    ref = price_is_implausible(sku, competitor, price)
+    if ref is not None:
+        print(f"  ⛔ {competitor} - {sku}: giá {price:,} lệch quá xa giá các shop khác (~{int(ref):,}) "
+              f"→ coi là đọc nhầm, KHÔNG ghi")
+        return
+    insert_price(client, sku, competitor, price, in_stock, is_used)
+
+
+def _redirected_to_home(orig_url: str, final_url: str | None) -> bool:
+    """True khi link sản phẩm bị chuyển về TRANG CHỦ (sản phẩm đã gỡ).
+    Ví dụ An Phát (2026-12): trang gỡ chuyển về anphatpc.com.vn/ và code đọc nhầm giá 25.999.000đ
+    của một sản phẩm nổi bật trên trang chủ."""
+    if not final_url:
+        return False
+    from urllib.parse import urlparse
+    home = {"", "/", "/index.html", "/index.php"}
+    return urlparse(final_url).path.rstrip("/") in {h.rstrip("/") for h in home} and         urlparse(orig_url).path.rstrip("/") not in {h.rstrip("/") for h in home}
 
 
 async def extract_price_generic(page: Page, competitor: str) -> tuple[int | None, bool | None]:
@@ -671,7 +731,7 @@ async def _scrape_haravan_source(
             results["last_price"] = price
         if not dry_run:
             loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, insert_price, client, sku, competitor, price, in_stock, False)
+            await loop.run_in_executor(None, _insert_checked, client, sku, competitor, price, in_stock, False)
         return True
     except Exception as e:
         msg = str(e).splitlines()[0][:80] if str(e) else type(e).__name__
@@ -765,7 +825,7 @@ async def _scrape_httpx_source(
             if not dry_run:
                 loop = asyncio.get_event_loop()
                 await loop.run_in_executor(None, deactivate_source, client, sku, competitor)
-                await loop.run_in_executor(None, insert_price, client, sku, competitor, 0, False, False)
+                await loop.run_in_executor(None, _insert_checked, client, sku, competitor, 0, False, False)
             return True
 
         in_stock = price is not None and price > 0
@@ -776,7 +836,7 @@ async def _scrape_httpx_source(
                 results["last_price"] = price
             if not dry_run:
                 loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, insert_price, client, sku, competitor, price, in_stock, False)
+                await loop.run_in_executor(None, _insert_checked, client, sku, competitor, price, in_stock, False)
             return True
         else:
             reason = f"Không tìm thấy giá trên trang (html={len(html)} ký tự)"
@@ -875,6 +935,17 @@ async def scrape_source(
         except Exception:
             pass
 
+        # Link bị chuyển về trang chủ = sản phẩm đã gỡ: tắt link, KHÔNG đọc giá (giá trên trang chủ
+        # là của sản phẩm khác).
+        if _redirected_to_home(url, page.url):
+            print(f"  [REMOVED] {competitor} - {sku}: link chuyển về trang chủ, tắt source link này")
+            if not dry_run:
+                loop = asyncio.get_event_loop()
+                await loop.run_in_executor(None, deactivate_source, client, sku, competitor)
+            if failures is not None:
+                _record_failure(failures, competitor, sku, url, "Link chuyển về trang chủ (sản phẩm đã gỡ)")
+            return False
+
         discontinued_pattern = DISCONTINUED_PATTERN
 
         # QUAN TRỌNG — TNC: chỉ kiểm tra phần tử .new-price để phát hiện "Ngừng Kinh Doanh",
@@ -917,7 +988,7 @@ async def scrape_source(
                     loop = asyncio.get_event_loop()
                     await loop.run_in_executor(None, deactivate_source, client, sku, competitor)
                     # Ghi nhận giá = 0, in_stock = False vào DB
-                    await loop.run_in_executor(None, insert_price, client, sku, competitor, 0, False, False)
+                    await loop.run_in_executor(None, _insert_checked, client, sku, competitor, 0, False, False)
                 return True
 
         is_used = is_old_listing_name(title) or is_old_listing_name(h1_text)
@@ -975,7 +1046,7 @@ async def scrape_source(
             if not dry_run:
                 # Ghi giá vào DB
                 loop = asyncio.get_event_loop()
-                await loop.run_in_executor(None, insert_price, client, sku, competitor, price, in_stock, is_used)
+                await loop.run_in_executor(None, _insert_checked, client, sku, competitor, price, in_stock, is_used)
             return True
         else:
             try:
@@ -1071,7 +1142,7 @@ async def scrape_source(
                             if not dry_run:
                                 loop = asyncio.get_event_loop()
                                 await loop.run_in_executor(None, deactivate_source, client, sku, competitor)
-                                await loop.run_in_executor(None, insert_price, client, sku, competitor, 0, False, False)
+                                await loop.run_in_executor(None, _insert_checked, client, sku, competitor, 0, False, False)
                             await retry_pg.close()
                             await retry_page.close()
                             return True
@@ -1090,7 +1161,7 @@ async def scrape_source(
                         if not dry_run:
                             loop = asyncio.get_event_loop()
                             await loop.run_in_executor(None, update_source_used, client, sku, competitor, is_used_retry)
-                            await loop.run_in_executor(None, insert_price, client, sku, competitor, retry_price, in_stock_retry, is_used_retry)
+                            await loop.run_in_executor(None, _insert_checked, client, sku, competitor, retry_price, in_stock_retry, is_used_retry)
                         return True
                 except Exception as retry_err:
                     retry_msg = str(retry_err).splitlines()[0][:80]
@@ -1363,6 +1434,11 @@ async def run_sync(
         # Bỏ trống competitor -> lấy toàn bộ (hành vi cũ, chạy tuần tự tất cả cửa hàng trong 1 process).
         # Truyền thêm category để chỉ lấy source của SKU thuộc MỘT danh mục (vd "Mainboard").
         sources = fetch_active_sources(client, competitor=competitor, category=category)
+        try:
+            load_reference_prices(client)
+            print(f"Đã nạp giá mốc của {len(_REF_PRICES)} SKU để chặn giá đọc nhầm.")
+        except Exception as e:
+            print(f"⚠️  Không nạp được giá mốc ({e}); bỏ qua bước chặn giá vô lý.")
         if not sources:
             who = f" cho '{competitor}'" if competitor else ""
             who += f" danh mục '{category}'" if category else ""

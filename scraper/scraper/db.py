@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -215,11 +216,38 @@ def upsert_products(client: Client, rows: list[dict]) -> None:
         client.table("products").upsert(rows, on_conflict="sku").execute()
 
 
+
+# ── SKU quá chung chung ───────────────────────────────────────────────────────────────────────
+# Một số tên sản phẩm TNC sinh ra SKU không chứa mã model (RAZER-V2, SAMSUNG-2TB-PCIE, DEN...), nên
+# sản phẩm KHÁC của đối thủ cũng sinh ra đúng SKU đó và bị ghép nhầm (rà soát 2026-12: tai nghe
+# BlackShark V2 Pro ghép với giá treo Base Station V2, SSD 990 EVO Plus ghép với 980 Pro/9100 Pro).
+# Các SKU này KHÔNG tự ghép từ đối thủ nữa; muốn so giá thì gắn link tay (is_manual_url).
+_GENERIC_SKU_RE = re.compile(
+    r"^(?:[A-Z]{2,6}"                                   # một từ: DEN, INCH, BLACK
+    r"|[A-Z0-9.&]+(?:-[A-Z]+)?-V\d"                     # hãng + V2/V3: RAZER-V2, CORSAIR-V2
+    r"|[A-Z0-9.&]+(?:-[A-Z]+)?-\d+(?:GB|TB)-(?:SATA|PCIE|NVME|M2)"  # hãng + dung lượng: MSI-1TB-PCIE
+    r"|[A-Z0-9.&]+(?:-[A-Z]+)?-AC\d+-\dPACK"            # TP-LINK-AC1200-1PACK (không có tên model)
+    r")$"
+)
+
+
+def is_generic_sku(sku: str | None) -> bool:
+    return bool(sku) and bool(_GENERIC_SKU_RE.match(sku))
+
+
+def _drop_generic(rows: list[dict]) -> list[dict]:
+    """Bỏ dòng của ĐỐI THỦ mang SKU chung chung (giữ nguyên dòng của TNC)."""
+    kept = [r for r in rows if r.get("competitor") == "Thành Nhân" or not is_generic_sku(r.get("product_sku"))]
+    if len(kept) < len(rows):
+        print(f"  [generic-sku] bỏ {len(rows) - len(kept)} dòng ghép theo SKU chung chung (cần gắn link tay)")
+    return kept
+
+
 def upsert_sources(client: Client, rows: list[dict]) -> None:
     """Upsert nhiều source trong một lời gọi, khóa theo (product_sku, competitor).
     KHÔNG ghi đè URL nếu source đó đã được sửa tay (is_manual_url = True).
     """
-    rows = _dedupe(rows, lambda r: (r["product_sku"], r["competitor"]))
+    rows = _drop_generic(_dedupe(rows, lambda r: (r["product_sku"], r["competitor"])))
     if not rows:
         return
         
@@ -244,6 +272,7 @@ def upsert_sources(client: Client, rows: list[dict]) -> None:
 def insert_prices(client: Client, rows: list[dict]) -> None:
     """Thêm nhiều bản ghi giá vào price_history trong một lời gọi. Mỗi row cần có
     product_sku, competitor, price, in_stock; currency mặc định 'VND' được thêm ở đây."""
+    rows = _drop_generic(rows)
     if rows:
         client.table("price_history").insert(
             [{"currency": "VND", "is_used": r.get("is_used", False), **r} for r in rows]
