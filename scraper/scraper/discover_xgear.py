@@ -1,15 +1,12 @@
 """Khám phá sản phẩm Xgear (xgear.net) — Mode A, chạy cuối tuần cùng các shop khác (scrape.yml).
 
-Xgear chạy trên Haravan. Mỗi danh mục có sẵn JSON công khai mà chính giao diện cửa hàng dùng:
-    https://xgear.net/collections/<handle>/products.json?page=N   (50 sản phẩm mỗi trang)
-(giá tính bằng đồng; lưu ý bản /products/<handle>.js ghi giá nhân 100, không dùng)
-nên không cần trình duyệt. Mỗi sản phẩm có tên, các biến thể (variant) với giá, giá gốc,
-còn hàng (available). Ô SKU của Xgear đa số bỏ trống, mã model nằm trong tên -> dùng derive_sku()
-như mọi shop; nếu tên không ra mã khớp TNC thì thử thêm ô SKU của biến thể.
+Từ ~12/12/2026 Xgear chuyển từ Haravan sang Magento: các đường JSON cũ (products.json, <url>.json) đều 404,
+nhưng URL danh mục và sản phẩm giữ nguyên. HTML đã có sẵn dữ liệu nên không cần trình duyệt:
+  - Trang danh mục /collections/<handle>?p=N: 24 thẻ sản phẩm mỗi trang, đi theo link "trang sau".
+  - Trang sản phẩm: JSON-LD schema.org Product (1 giá) hoặc ProductGroup (nhiều biến thể).
 
-Một sản phẩm có thể có nhiều biến thể giá ("Giá sốc không quà" / "Giá sốc tặng màn hình", màu sắc):
-lấy giá THẤP NHẤT trong các biến thể còn hàng; nếu hết hàng cả thì lấy giá thấp nhất, đánh dấu hết hàng.
-Giá 0 = liên hệ -> bỏ qua.
+Sản phẩm nhiều biến thể: lấy giá THẤP NHẤT trong các biến thể còn hàng; nếu hết hàng cả thì lấy giá
+thấp nhất, đánh dấu hết hàng. "Liên hệ" (không có giá) -> bỏ qua.
 
 Danh mục: `paths.xgear` trong config/sources.yaml (một handle hoặc danh sách handle).
 Laptop (--brand): gộp collection "laptop" + "laptop-<hãng>" (Apple: "macbook"), lọc theo hãng.
@@ -22,6 +19,7 @@ Cách dùng:
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import time
@@ -35,7 +33,6 @@ from .sku import derive_sku
 
 COMPETITOR = "Xgear"
 BASE_URL = "https://xgear.net"
-PAGE_SIZE = 50          # Haravan trả cố định 50 sản phẩm mỗi trang
 MAX_PAGES = 60
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
@@ -53,7 +50,7 @@ LAPTOP_COLLECTIONS = {
 
 
 def pick_price(variants: list[dict]) -> tuple[int | None, bool]:
-    """(giá, còn hàng) của một sản phẩm từ danh sách biến thể Haravan.
+    """(giá, còn hàng) của một sản phẩm từ danh sách biến thể [{price, available}].
     Giá thấp nhất trong các biến thể còn hàng; không biến thể nào còn hàng thì giá thấp nhất, hết hàng.
     Không có giá > 0 -> (None, False) (giá liên hệ)."""
     priced = []
@@ -70,20 +67,68 @@ def pick_price(variants: list[dict]) -> tuple[int | None, bool]:
     return (min(in_stock), True) if in_stock else (min(p for p, _ in priced), False)
 
 
-def item_from_product(p: dict) -> dict | None:
-    """Chuẩn hóa một sản phẩm Haravan thành {name, price, url, in_stock, skus}. None nếu giá liên hệ."""
-    name = re.sub(r"\s+", " ", p.get("title") or "").strip()
-    price, in_stock = pick_price(p.get("variants") or [])
-    if not name or not price or not p.get("handle"):
+def _ld_nodes(data):
+    """Duyệt phẳng mọi node trong một khối JSON-LD (dict đơn, danh sách hoặc @graph)."""
+    if isinstance(data, list):
+        for d in data:
+            yield from _ld_nodes(d)
+    elif isinstance(data, dict):
+        yield data
+        yield from _ld_nodes(data.get("@graph") or [])
+
+
+def variants_from_html(html: str) -> list[dict] | None:
+    """[{price, available}] từ JSON-LD của trang sản phẩm. None nếu trang không có dữ liệu sản phẩm
+    (trang lỗi / site lại đổi cấu trúc) — khác với [] là có sản phẩm nhưng không có giá."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(tag.get_text())
+        except ValueError:
+            continue
+        for node in _ld_nodes(data):
+            if node.get("@type") not in ("Product", "ProductGroup"):
+                continue
+            out = []
+            for v in node.get("hasVariant") or [node]:
+                offers = v.get("offers") or []
+                for o in offers if isinstance(offers, list) else [offers]:
+                    out.append({"price": o.get("price") or o.get("lowPrice"),
+                                "available": str(o.get("availability") or "").endswith("/InStock")})
+            return out
+    # Sản phẩm "Liên hệ" không có JSON-LD Product, nhưng vẫn là trang sản phẩm thật
+    info = soup.select_one(".product-info-main")
+    if info and not info.select_one("[data-price-amount]") and "Liên hệ" in info.get_text(" "):
+        return []
+    return None
+
+
+def item_from_card(card) -> dict | None:
+    """Chuẩn hóa một thẻ sản phẩm (trang danh mục) thành {name, price, url, in_stock}. None nếu giá liên hệ."""
+    link = card.select_one('a[href*="/products/"]')
+    title = card.select_one(".xgear-recently-viewed__name")
+    amount = card.select_one('[data-price-type="finalPrice"][data-price-amount]')
+    if not (link and title):
         return None
-    skus = [s.strip() for s in (v.get("sku") for v in p.get("variants") or []) if s and s.strip()]
+    text = card.get_text(" ")
+    if amount:
+        price = int(float(amount["data-price-amount"] or 0))
+    else:  # thẻ "Hết hàng"/"Ngừng bán" chỉ có giá dạng chữ
+        shown = [int(m.replace(".", "")) for m in re.findall(r"(\d{1,3}(?:\.\d{3})+)\s*₫", text)]
+        price = min(shown, default=0)
+    name = re.sub(r"\s+", " ", title.get("title") or title.get_text(" ")).strip()
+    if not name or price <= 0:
+        return None
+    # Thẻ còn hàng có nút "Thêm vào giỏ"; hàng nhiều biến thể ("As low as ...") thì không có nút.
+    sold_out = re.search(r"hết hàng|ngừng bán|ngừng kinh doanh", text, re.I)
+    buyable = card.select_one(".xgear-card-add") or re.search(r"as low as", text, re.I)
     return {
         "name": name,
         "price": price,
-        "url": f"{BASE_URL}/products/{p['handle']}",
-        "in_stock": in_stock,
-        "skus": list(dict.fromkeys(skus)),
-        "product_type": p.get("product_type") or "",
+        "url": link["href"].split("?", 1)[0].split("#", 1)[0],
+        "in_stock": bool(buyable) and not sold_out,
     }
 
 
@@ -93,21 +138,29 @@ def _handle_of(path: str) -> str:
 
 
 def fetch_collection(client, handle: str) -> list[dict]:
-    """Toàn bộ sản phẩm (JSON thô) của một collection, đi hết các trang."""
+    """Mọi sản phẩm có giá của một collection, đi hết các trang."""
+    from bs4 import BeautifulSoup
+
     out: list[dict] = []
+    total_cards = 0
     for page in range(1, MAX_PAGES + 1):
-        r = client.get(f"{BASE_URL}/collections/{handle}/products.json", params={"page": page})
+        r = client.get(f"{BASE_URL}/collections/{handle}", params={"p": page} if page > 1 else None)
         r.raise_for_status()
-        products = r.json().get("products") or []
-        out.extend(products)
-        if len(products) < PAGE_SIZE:
+        soup = BeautifulSoup(r.text, "html.parser")
+        cards = soup.select("li.xgear-recently-viewed__item")
+        total_cards += len(cards)
+        out.extend(it for it in map(item_from_card, cards) if it)
+        if not cards or not soup.select_one("a.next"):
             break
         time.sleep(0.3)  # lịch sự với server
+    if not total_cards:
+        # Báo lỗi thay vì im lặng trả 0: lần đổi nền tảng 12/2026 đã không ai biết vì vậy
+        raise RuntimeError(f"Xgear: danh mục '{handle}' không có thẻ sản phẩm nào — site đổi giao diện?")
     return out
 
 
 def discover(brand: str = "dell", category: str = "laptop") -> list[dict]:
-    """[{name, price, url, in_stock, skus}] của một hãng laptop hoặc một category."""
+    """[{name, price, url, in_stock}] của một hãng laptop hoặc một category."""
     import httpx
 
     is_laptop = category == "laptop"
@@ -124,18 +177,15 @@ def discover(brand: str = "dell", category: str = "laptop") -> list[dict]:
     results: list[dict] = []
     with httpx.Client(timeout=30, headers={"User-Agent": UA}, follow_redirects=True) as client:
         for handle in handles:
-            for p in fetch_collection(client, handle):
-                if p.get("id") in seen:
+            for it in fetch_collection(client, handle):
+                if it["url"] in seen:
                     continue
-                seen.add(p.get("id"))
-                it = item_from_product(p)
-                if not it:
-                    continue
+                seen.add(it["url"])
                 name = it["name"]
                 if excl_re and excl_re.search(name):
                     continue
                 if is_laptop:
-                    if (it["product_type"] or "").lower() not in ("laptop", "") and brand != "apple":
+                    if brand != "apple" and not re.search(r"\blaptop\b", name, re.I):
                         continue
                     if (brand_of(name) or "").lower() != brand:
                         continue
@@ -143,18 +193,6 @@ def discover(brand: str = "dell", category: str = "laptop") -> list[dict]:
                     continue
                 results.append(it)
     return results
-
-
-def match_sku(item: dict, category_label: str, tracked: set) -> str | None:
-    """SKU từ tên; nếu không khớp danh mục TNC thì thử thêm ô SKU của biến thể (mã hãng)."""
-    sku = derive_sku(item["name"], item.get("url"), category_label)
-    if sku in tracked:
-        return sku
-    for code in item.get("skus") or []:
-        alt = derive_sku(f"{item['name']} ({code})", item.get("url"), category_label)
-        if alt in tracked:
-            return alt
-    return sku
 
 
 def main() -> int:
@@ -196,7 +234,7 @@ def main() -> int:
     new_count = 0
     seen_skus: set = set()
     for item in found:
-        sku = match_sku(item, category_label, tracked)
+        sku = derive_sku(item["name"], item.get("url"), category_label)
         is_used = is_old_listing_name(item["name"])
         if sku is None or sku not in tracked:
             missing_rows.append({
