@@ -58,7 +58,7 @@ jobs:
       fail-fast: false   # một shop lỗi không huỷ các shop khác
       matrix:
         include:
-          - { id: tnc,         competitor: "Thành Nhân" }
+          # Thành Nhân KHÔNG cào ở đây nữa (12/2026): giá, tồn kho, sản phẩm mới lấy qua API, xem tnc-stock.yml.
           - { id: cellphones,  competitor: "CellphoneS" }
           - { id: anphat,      competitor: "An Phát PC" }
           # HACOM tạm bỏ (30/11/2026): hacom.vn bật Cloudflare challenge ("Just a moment…", HTTP 403

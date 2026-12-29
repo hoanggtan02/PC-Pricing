@@ -4,17 +4,13 @@ API chỉ tìm theo từ khóa (LIKE '%từ khóa%' trên tên và mã hàng), t
 trang. Vì vậy quét theo ĐẦU MÃ: "tn644" trả về mọi mã tn64400..tn64499 (tối đa 100). Đầu mã nào vẫn chạm
 trần 200 thì chia nhỏ thêm 1 chữ số. Cả kho khoảng 420 lượt gọi, dưới 1 phút.
 
-Cần: SUPABASE_URL, SUPABASE_KEY, TNC_PRODUCT_API_KEY.
-Cách dùng: python -m scraper.sync_tnc_stock [--dry]
+Chạy từ sync_tnc.py (giá, tồn kho và sản phẩm mới của TNC).
 """
 
 from __future__ import annotations
 
-import argparse
 import json
-import os
 import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -52,24 +48,39 @@ def fetch_keyword(client: httpx.Client, keyword: str, waits=RETRY_WAITS, sleep=t
     raise AssertionError("unreachable")
 
 
-def sweep(codes: set[str], fetch) -> dict[str, int]:
-    """{mã hàng: tồn kho} cho các mã trong `codes` mà API có trả về. Tồn âm trên ERP tính là 0."""
-    found: dict[str, int] = {}
-    todo = prefixes(codes)
+def sweep(codes: set[str], fetch, extra: list[str] = ()) -> dict[str, dict]:
+    """{mã hàng: sản phẩm API} của mọi đầu mã trong `codes` (và các đầu mã `extra`). Kết quả có thể
+    gồm cả mã ngoài `codes` vì mỗi đầu mã trả về cả nhóm."""
+    found: dict[str, dict] = {}
+    todo = sorted({*prefixes(codes), *extra})
     with ThreadPoolExecutor(WORKERS) as pool:
         while todo:
             deeper = []
             for kw, items in zip(todo, pool.map(fetch, todo)):
                 for it in items:
                     code = str(it.get("maso") or "").strip().lower()
-                    if code in codes:
-                        found[code] = max(0, int(it.get("tton") or 0))
+                    if code:
+                        found[code] = it
                 if len(items) >= API_LIMIT:
                     # chỉ đi tiếp các nhánh còn mã chưa thấy
                     rest = {c for c in codes if c.startswith(kw) and c not in found}
                     deeper += sorted({c[: len(kw) + 1] for c in rest if len(c) > len(kw)})
             todo = deeper
     return found
+
+
+def stock_of(items: dict[str, dict], codes: set[str]) -> dict[str, int]:
+    """{mã hàng: tồn kho} cho các mã trong `codes`. Tồn âm trên ERP tính là 0."""
+    return {c: max(0, int(items[c].get("tton") or 0)) for c in codes if c in items}
+
+
+def write_stock(db, stock: dict[str, int]) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    rows = [{"shop_sku": c, "qty": q, "updated_at": now} for c, q in sorted(stock.items())]
+    for i in range(0, len(rows), BATCH):
+        db.table("tnc_stock").upsert(rows[i : i + BATCH], on_conflict="shop_sku").execute()
+    # Mã không còn trên web TNC: bỏ số cũ để trang hiện "—" thay vì tồn kho lỗi thời.
+    db.table("tnc_stock").delete().lt("updated_at", now).execute()
 
 
 def load_codes(db) -> set[str]:
@@ -83,42 +94,3 @@ def load_codes(db) -> set[str]:
         if len(rows) < 1000:
             return codes
         start += 1000
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry", action="store_true", help="chỉ đọc, không ghi DB")
-    args = ap.parse_args()
-
-    key = os.environ.get("TNC_PRODUCT_API_KEY")
-    if not key:
-        print("::error::Thiếu TNC_PRODUCT_API_KEY")
-        return 1
-
-    from .db import get_client
-
-    db = get_client()
-    codes = load_codes(db)
-    with httpx.Client(headers={"X-API-KEY": key}, timeout=30) as client:
-        stock = sweep(codes, lambda kw: fetch_keyword(client, kw))
-
-    in_stock = sum(q > 0 for q in stock.values())
-    print(f"Đọc được tồn kho {len(stock)}/{len(codes)} mã, {in_stock} mã còn hàng")
-    if not codes or len(stock) < MIN_FOUND_RATE * len(codes):
-        print("::error::Đọc được quá ít mã, giữ nguyên tồn kho cũ")
-        return 1
-    if args.dry:
-        return 0
-
-    now = datetime.now(timezone.utc).isoformat()
-    rows = [{"shop_sku": c, "qty": q, "updated_at": now} for c, q in sorted(stock.items())]
-    for i in range(0, len(rows), BATCH):
-        db.table("tnc_stock").upsert(rows[i : i + BATCH], on_conflict="shop_sku").execute()
-    # Mã không còn trên web TNC: bỏ số cũ để trang hiện "—" thay vì tồn kho lỗi thời.
-    db.table("tnc_stock").delete().lt("updated_at", now).execute()
-    print(f"Đã ghi {len(rows)} mã")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

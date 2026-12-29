@@ -167,10 +167,10 @@ jobs:
           TIMINGS="$RUNNER_TEMP/timings-${{ matrix.id }}.tsv"; : > "$TIMINGS"
           FAILURES="$RUNNER_TEMP/failures-${{ matrix.id }}.tsv"; : > "$FAILURES"
 
-          # TNC LUÔN chạy trước trong danh sách này — bắt buộc, vì TNC là nguồn định nghĩa
-          # catalog (products); các shop sau khớp giá dựa trên SKU mà TNC vừa ghi.
+          # Không còn TNC ở đây (12/2026): catalog (products) do sync_tnc.py lấy qua API mỗi 2 tiếng
+          # (tnc-stock.yml); các shop dưới đây khớp giá dựa trên SKU trong catalog đó.
           # hacom tạm bỏ 30/11/2026: hacom.vn bật Cloudflare challenge (xem ghi chú trong sync.yml).
-          for shop in tnc anphat cellphones phongvu fptshop tgdd gearvn memoryzone tinhocngoisao phucanh ankhang laptopworld xgear; do
+          for shop in anphat cellphones phongvu fptshop tgdd gearvn memoryzone tinhocngoisao phucanh ankhang laptopworld xgear; do
             if [ "${{ matrix.kind }}" = "laptop" ]; then
               cmd=(python -m "scraper.discover_$shop" --brand "${{ matrix.brand }}")
             else
