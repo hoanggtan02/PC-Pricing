@@ -43,6 +43,19 @@ PER_COMPETITOR_CONCURRENCY = {
     "Xgear": 4,  # httpx, không cần trình duyệt
 }
 
+# robots.txt của shop yêu cầu nghỉ chừng này giây giữa hai lượt mở trang (Crawl-delay). Tính chung cho
+# mọi worker. An Phát: "Crawl-delay: 5" (xem 29/12/2026). Xgear không ghi trong robots.txt, nhưng lượt
+# 27/12/2026 mở ~116 link liên tục thì bị 403, nên tự giãn 2 giây (853 link ~ 30 phút).
+CRAWL_DELAY_S = {"An Phát PC": 5.0, "Xgear": 2.0}
+
+# Shop phải đi chậm thì mỗi lượt chỉ làm mới chừng này link CŨ NHẤT. Dashboard giữ giá 36 giờ:
+# 900 link x 4 lượt/ngày phủ hết ~2.300 link của An Phát trong chưa tới 1 ngày.
+MAX_LINKS_PER_RUN = {"An Phát PC": 900}
+
+# Chừng này link liên tiếp bị shop chặn (403/429/trang chặn) thì ngưng shop đó trong lượt này. Trước đây
+# job An Phát mở hết 2.298 link dù bị chặn từ link đầu, chạy tới trần 4 giờ (27-28/12/2026).
+BLOCK_STOP_AFTER = 20
+
 MIN_VALID_PRICE = 500
 DISCONTINUED_PATTERN = r"\b(?:ngừng|ngưng|ngung)\s+kinh\s+doanh\b"
 
@@ -689,6 +702,80 @@ def _record_failure(
     )
 
 
+_BLOCKED_REASON = re.compile(r"NGHI BOT-BLOCK|bị chặn bot|HTTP (?:403|429)\b")
+
+
+class BlockGuard:
+    """Đếm số link liên tiếp bị chặn của từng shop; đủ BLOCK_STOP_AFTER thì ngưng shop đó."""
+
+    def __init__(self, limit: int = BLOCK_STOP_AFTER):
+        self.limit = limit
+        self.streak: dict[str, int] = {}
+        self.stopped: set[str] = set()
+        self._shown: set[str] = set()
+
+    def record(self, competitor: str, success: bool, reason: str = "") -> bool:
+        """Ghi nhận kết quả một link. True đúng một lần, lúc shop vừa bị ngưng."""
+        if success or not _BLOCKED_REASON.search(reason):
+            self.streak[competitor] = 0
+            return False
+        self.streak[competitor] = self.streak.get(competitor, 0) + 1
+        if self.streak[competitor] >= self.limit and competitor not in self.stopped:
+            self.stopped.add(competitor)
+            return True
+        return False
+
+    def show_page(self, competitor: str, html: str, headers=None) -> None:
+        """In nội dung trang chặn một lần cho mỗi shop, để biết họ chặn kiểu gì."""
+        if competitor in self._shown:
+            return
+        self._shown.add(competitor)
+        text = re.sub(r"(?is)<(script|style)\b.*?</\1>|<[^>]+>", " ", html or "")
+        text = re.sub(r"\s+", " ", text).strip()
+        info = {k: headers[k] for k in ("server", "cf-mitigated", "retry-after") if headers and k in headers}
+        print(f"  🔎 Trang {competitor} trả về khi bị chặn {info or ''}: {text[:300]!r}")
+
+
+_BLOCK_GUARD = BlockGuard()
+
+
+class _Pacer:
+    """Giãn cách các lượt mở trang của một shop theo CRAWL_DELAY_S, chung cho mọi worker."""
+
+    def __init__(self):
+        self._next: dict[str, float] = {}
+
+    async def wait(self, competitor: str) -> None:
+        delay = CRAWL_DELAY_S.get(competitor)
+        if not delay:
+            return
+        now = asyncio.get_running_loop().time()
+        at = max(now, self._next.get(competitor, 0.0))
+        self._next[competitor] = at + delay
+        if at > now:
+            await asyncio.sleep(at - now)
+
+
+def _oldest_first(client, sources: list[dict]) -> list[dict]:
+    """Với shop có MAX_LINKS_PER_RUN: chỉ giữ các link lâu chưa có giá mới nhất."""
+    out = [s for s in sources if s["competitor"] not in MAX_LINKS_PER_RUN]
+    for name in sorted({s["competitor"] for s in sources} & set(MAX_LINKS_PER_RUN)):
+        mine = [s for s in sources if s["competitor"] == name]
+        seen: dict[str, str] = {}
+        start = 0
+        while True:
+            rows = (client.table("latest_prices_cache").select("sku,scraped_at").eq("competitor", name)
+                    .order("sku").range(start, start + 999).execute().data) or []
+            seen.update((r["sku"], r["scraped_at"]) for r in rows)
+            if len(rows) < 1000:
+                break
+            start += 1000
+        mine.sort(key=lambda s: seen.get(s["product_sku"], ""))  # chưa có giá -> làm trước
+        out += mine[:MAX_LINKS_PER_RUN[name]]
+        print(f"{name}: làm mới {min(len(mine), MAX_LINKS_PER_RUN[name])}/{len(mine)} link cũ nhất trong lượt này")
+    return out
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Adapter httpx riêng cho các site bị Cloudflare Turnstile chặn Playwright
 # (ví dụ: Wifi.com.vn) — dùng Googlebot UA để bypass, không cần browser
@@ -716,6 +803,8 @@ async def _scrape_jsonld_source(
             resp = await hclient.get(url)
         if resp.status_code != 200:
             reason = f"HTTP {resp.status_code}" + (" (sản phẩm đã gỡ?)" if resp.status_code == 404 else "")
+            if resp.status_code in (403, 429):
+                _BLOCK_GUARD.show_page(competitor, resp.text, resp.headers)
             print(f"  ❌ {competitor} - {sku}: {reason} ({url})")
             if failures is not None:
                 _record_failure(failures, competitor, sku, url, reason)
@@ -1059,6 +1148,8 @@ async def scrape_source(
             except Exception:
                 html_len = -1
             suspect_block = html_len == -1 or html_len < MIN_HTML_LEN_SUSPECT_BLOCK
+            if suspect_block and html_len > 0:
+                _BLOCK_GUARD.show_page(competitor, await page.content())
             tag = "[NGHI BOT-BLOCK] " if suspect_block else ""
             print(
                 f"  ❌ {competitor} - {sku}: {tag}Không tìm thấy giá trên trang "
@@ -1220,6 +1311,9 @@ async def _build_proxy_context(browser, proxy: dict | None):
     return ctx
 
 
+_PACER = _Pacer()
+
+
 async def worker(queue, browser, contexts: dict, dry_run, client, results):
     """contexts = {"direct": <context>, "proxy": <context|None>, "proxy_obj": <dict|None>}.
     Mỗi source được định tuyến tới context đúng theo PROXY_COMPETITORS — KHÔNG ép mọi site qua
@@ -1236,6 +1330,15 @@ async def worker(queue, browser, contexts: dict, dry_run, client, results):
         if source is None:
             queue.task_done()
             break
+        competitor = source["competitor"]
+        if competitor in _BLOCK_GUARD.stopped:
+            _record_failure(results["failures"], competitor, source["product_sku"], source.get("url"),
+                            "[DỪNG] shop đang chặn, bỏ qua các link còn lại")
+            results["failed"] += 1
+            results["by_competitor"][competitor]["failed"] += 1
+            queue.task_done()
+            continue
+        await _PACER.wait(competitor)
         # task_done() LUÔN được gọi (finally), kể cả khi một source ném lỗi bất ngờ hoặc quá giờ.
         # Trước đây một lỗi văng ra ngoài try của scrape_source (vd context.new_page() trên context
         # proxy vừa bị worker khác đóng) làm worker chết mà không task_done(), queue.join() chờ mãi
@@ -1263,7 +1366,12 @@ async def worker(queue, browser, contexts: dict, dry_run, client, results):
         finally:
             queue.task_done()
         results["success" if success else "failed"] += 1
-        results["by_competitor"][source["competitor"]]["success" if success else "failed"] += 1
+        results["by_competitor"][competitor]["success" if success else "failed"] += 1
+        reason = "" if success else next(
+            (f["reason"] for f in reversed(results["failures"])
+             if f["competitor"] == competitor and f["sku"] == source["product_sku"]), "")
+        if _BLOCK_GUARD.record(competitor, bool(success), reason):
+            print(f"::error::{competitor}: {BLOCK_STOP_AFTER} link liên tiếp bị chặn — ngưng shop này trong lượt chạy")
 
 
 # Trần thời gian cho MỘT link (gồm chờ render, đọc lại, thử lại qua proxy khác). Đường dài nhất
@@ -1455,6 +1563,7 @@ async def run_sync(
             return
 
         sources = _skip_recent_zero_self(client, sources)
+        sources = _oldest_first(client, sources)
 
         # Xen kẽ theo competitor TRƯỚC khi cắt --limit, để cả khi limit nhỏ vẫn thấy nhiều shop
         # (hữu ích lúc test), và để CONCURRENCY_LIMIT worker không dồn hết vào một competitor.
@@ -1538,6 +1647,8 @@ async def run_sync(
     if results["failures"]:
         print(f"\n⚠️  {len(results['failures'])} link cào lỗi trong lượt chạy này:")
         for row in results["failures"]:
+            if row["reason"].startswith("[DỪNG]"):
+                continue
             print(f"  - [{row['competitor']}] {row['sku']}: {row['reason']} ({row['url']})")
     if failures_file and not single_url:
         _write_failures_file(failures_file, results["failures"])
