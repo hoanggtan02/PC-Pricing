@@ -27,6 +27,7 @@ dashboard/dist/
 !/.github/workflows/scrape.yml
 !/.github/workflows/sync.yml
 !/.github/workflows/pc-builds.yml
+!/.github/workflows/tnc-stock.yml
 !/scraper/
 !/scraper/**
 

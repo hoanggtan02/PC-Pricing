@@ -1,0 +1,35 @@
+name: TNC stock sync
+# Lấy tồn kho TNC (API getProduct.php) về bảng tnc_stock. Xem scraper/scraper/sync_tnc_stock.py.
+
+on:
+  schedule:
+    # 2 tiếng một lần, 07:20 - 21:20 VN (00:20 - 14:20 UTC)
+    - cron: "20 0-14/2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tnc-stock
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: scraper
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install supabase python-dotenv httpx
+      - name: Sync TNC stock
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          TNC_PRODUCT_API_KEY: ${{ secrets.TNC_PRODUCT_API_KEY }}
+        run: python -m scraper.sync_tnc_stock
